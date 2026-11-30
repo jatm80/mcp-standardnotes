@@ -4,14 +4,13 @@
   "description": "MCP server giving Claude end-to-end encrypted access to a Standard Notes vault (protocol 004, local stdio only)",
   "license": "MIT",
   "author": "Guillaume Ferrari",
-  "mcpName": "io.github.lozit/mcp-standardnotes",
-  "homepage": "https://github.com/lozit/mcp-standardnotes#readme",
+  "homepage": "https://github.com/jatm80/mcp-standardnotes#readme",
   "bugs": {
-    "url": "https://github.com/lozit/mcp-standardnotes/issues"
+    "url": "https://github.com/jatm80/mcp-standardnotes/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lozit/mcp-standardnotes.git"
+    "url": "git+https://github.com/jatm80/mcp-standardnotes.git"
   },
   "keywords": [
     "mcp",

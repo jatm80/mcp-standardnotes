@@ -9,7 +9,7 @@ document states the posture explicitly and explains how to report problems.
 **Please do not open a public issue for security problems.**
 
 Use GitHub's private vulnerability reporting:
-[**Report a vulnerability**](https://github.com/lozit/mcp-standardnotes/security/advisories/new)
+[**Report a vulnerability**](https://github.com/jatm80/mcp-standardnotes/security/advisories/new)
 (the *Security → Advisories* tab on the repository). Include the version, your
 platform, and a minimal reproduction.
 
