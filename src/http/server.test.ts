@@ -11,7 +11,11 @@ vi.mock("../sn/client.js", () => ({ createClientFromSession: vi.fn() }));
 import { loadPolicy } from "../security/policy.js";
 import type { SnClient } from "../sn/client.js";
 import type { HttpConfig } from "./config.js";
-import { createHttpServer, type HttpServerDeps } from "./server.js";
+import {
+  createHttpServer,
+  startHttpServer,
+  type HttpServerDeps,
+} from "./server.js";
 import type { Scope } from "./scopes.js";
 import { generateToken, parseTokens, type TokenEntry } from "./tokens.js";
 
@@ -687,5 +691,103 @@ describe("audit log", () => {
       expect.objectContaining({ status: 401, outcome: "unauthorized" }),
     ]);
     expect(cap.lines.join("")).not.toContain("tokenId");
+  });
+});
+
+describe("server hardening", () => {
+  it("sets header, request and keep-alive timeouts", () => {
+    const server = createHttpServer({
+      config: { allowedOrigins: [], maxBodyBytes: 1, rateLimitPerMin: 1, maxConcurrent: 1 } as unknown as HttpConfig,
+      policy: loadPolicy({}),
+      tokens: [],
+      getClient: () => undefined,
+    });
+    expect(server.headersTimeout).toBe(15_000);
+    expect(server.requestTimeout).toBe(60_000);
+    expect(server.keepAliveTimeout).toBe(5_000);
+  });
+});
+
+describe("startHttpServer", () => {
+  const { tokens } = mint({ reader: ["notes:read"] });
+  const cfg = (host: string): HttpConfig => ({
+    host,
+    port: 0,
+    tokensFile: "/unused",
+    allowedOrigins: [],
+    maxBodyBytes: 1024,
+    rateLimitPerMin: 10,
+    maxConcurrent: 2,
+  });
+
+  function captureStderr() {
+    const lines: string[] = [];
+    const spy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: string | Uint8Array) => {
+        lines.push(String(chunk));
+        return true;
+      });
+    return { lines, restore: () => spy.mockRestore() };
+  }
+
+  it("listens before connecting and turns ready once the client is up", async () => {
+    let resolveClient!: (c: SnClient) => void;
+    const connecting = new Promise<SnClient>((r) => (resolveClient = r));
+    const cap = captureStderr();
+    let started: Awaited<ReturnType<typeof startHttpServer>>;
+    try {
+      started = await startHttpServer({
+        config: cfg("127.0.0.1"),
+        policy: loadPolicy({}),
+        tokens,
+        connect: () => connecting,
+      });
+    } finally {
+      cap.restore();
+    }
+    servers.push(started.server);
+    const s = { port: started.port, url: `http://127.0.0.1:${started.port}` };
+    expect((await send(s, { path: "/readyz" })).status).toBe(503);
+    resolveClient({} as SnClient);
+    await started.ready;
+    expect((await send(s, { path: "/readyz" })).status).toBe(200);
+    expect(cap.lines.join("")).not.toMatch(/TLS/);
+  });
+
+  it("warns that TLS must be terminated upstream when bound off loopback", async () => {
+    const cap = captureStderr();
+    let started: Awaited<ReturnType<typeof startHttpServer>>;
+    try {
+      started = await startHttpServer({
+        config: cfg("0.0.0.0"),
+        policy: loadPolicy({}),
+        tokens,
+        connect: async () => ({}) as SnClient,
+      });
+      await started.ready;
+    } finally {
+      cap.restore();
+    }
+    servers.push(started.server);
+    expect(cap.lines.join("")).toMatch(/\[warn\].*non-loopback.*TLS/);
+  });
+
+  it("closes the server and rejects when the client cannot connect", async () => {
+    const cap = captureStderr();
+    try {
+      const started = await startHttpServer({
+        config: cfg("127.0.0.1"),
+        policy: loadPolicy({}),
+        tokens,
+        connect: async () => {
+          throw new Error("no session");
+        },
+      });
+      await expect(started.ready).rejects.toThrow(/no session/);
+      expect(started.server.listening).toBe(false);
+    } finally {
+      cap.restore();
+    }
   });
 });

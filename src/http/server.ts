@@ -153,45 +153,54 @@ export function createHttpServer(deps: HttpServerDeps): Server {
     return [`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`];
   };
 
-  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    res.setHeader("Cache-Control", "no-store");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    const path = (req.url ?? "/").split("?")[0];
-    if (path === "/healthz") {
-      sendJson(res, 200, { status: "ok" });
-      return;
-    }
-    if (path === "/readyz") {
-      if (deps.getClient()) sendJson(res, 200, { status: "ready" });
-      else sendJson(res, 503, { status: "starting" });
-      return;
-    }
-    if (path !== "/mcp") {
-      sendJson(res, 404, { error: "not found" });
-      return;
-    }
+  const server = createServer(
+    {
+      // Bound slow-loris style clients. requestTimeout covers receiving the
+      // request (up to a 12 MiB body), not the tool's run time.
+      headersTimeout: 15_000,
+      requestTimeout: 60_000,
+      keepAliveTimeout: 5_000,
+    },
+    (req: IncomingMessage, res: ServerResponse) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      const path = (req.url ?? "/").split("?")[0];
+      if (path === "/healthz") {
+        sendJson(res, 200, { status: "ok" });
+        return;
+      }
+      if (path === "/readyz") {
+        if (deps.getClient()) sendJson(res, 200, { status: "ready" });
+        else sendJson(res, 503, { status: "starting" });
+        return;
+      }
+      if (path !== "/mcp") {
+        sendJson(res, 404, { error: "not found" });
+        return;
+      }
 
-    const started = performance.now();
-    const audit: AuditRecord = {};
-    res.on("close", () => {
-      const record: Record<string, unknown> = {};
-      if (audit.tokenId) record.tokenId = audit.tokenId;
-      if (audit.method) record.method = audit.method;
-      if (audit.tool) record.tool = audit.tool;
-      record.status = res.statusCode;
-      record.outcome =
-        res.statusCode < 400 && audit.outcome ? audit.outcome : outcomeFor(res.statusCode);
-      record.latencyMs = Math.round(performance.now() - started);
-      logger.info("mcp request", record);
-    });
-    handleMcp(req, res, audit).catch((e: unknown) => {
-      logger.error("MCP request failed", {
-        message: e instanceof Error ? e.message : String(e),
+      const started = performance.now();
+      const audit: AuditRecord = {};
+      res.on("close", () => {
+        const record: Record<string, unknown> = {};
+        if (audit.tokenId) record.tokenId = audit.tokenId;
+        if (audit.method) record.method = audit.method;
+        if (audit.tool) record.tool = audit.tool;
+        record.status = res.statusCode;
+        record.outcome =
+          res.statusCode < 400 && audit.outcome ? audit.outcome : outcomeFor(res.statusCode);
+        record.latencyMs = Math.round(performance.now() - started);
+        logger.info("mcp request", record);
       });
-      if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
-      else res.destroy();
-    });
-  });
+      handleMcp(req, res, audit).catch((e: unknown) => {
+        logger.error("MCP request failed", {
+          message: e instanceof Error ? e.message : String(e),
+        });
+        if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
+        else res.destroy();
+      });
+    },
+  );
 
   async function handleMcp(
     req: IncomingMessage,
@@ -294,4 +303,67 @@ export function createHttpServer(deps: HttpServerDeps): Server {
   }
 
   return server;
+}
+
+function isLoopback(host: string): boolean {
+  const h = host.toLowerCase();
+  return h === "localhost" || h === "::1" || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+export interface StartHttpOptions {
+  config: HttpConfig;
+  policy: Policy;
+  tokens: readonly TokenEntry[];
+  /** Resumes the SN session and runs the initial sync. */
+  connect: () => Promise<SnClient>;
+}
+
+/**
+ * Listens first so /healthz answers while the initial sync runs; /readyz and
+ * /mcp turn on once `connect` resolves. `ready` rejects (and the server is
+ * closed) if it fails.
+ */
+export async function startHttpServer(opts: StartHttpOptions): Promise<{
+  server: Server;
+  port: number;
+  ready: Promise<void>;
+}> {
+  const { config, policy, tokens } = opts;
+  let client: SnClient | undefined;
+  const server = createHttpServer({ config, policy, tokens, getClient: () => client });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(config.port, config.host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const { port } = server.address() as AddressInfo;
+  if (!isLoopback(config.host)) {
+    logger.warn(
+      `HTTP transport bound to non-loopback address ${config.host}:${port}. ` +
+        "This process does not speak TLS: terminate TLS upstream (Ingress, " +
+        "mesh or reverse proxy) and restrict who can reach this port.",
+    );
+  }
+  logger.info("MCP StandardNotes listening (Streamable HTTP, stateless)", {
+    host: config.host,
+    port,
+    clients: tokens.length,
+    readOnly: policy.readOnly,
+    allowPermanentDelete: policy.allowPermanentDelete,
+    allowTagDelete: policy.allowTagDelete,
+    hideProtected: policy.hideProtected,
+  });
+  const ready = opts.connect().then(
+    (c) => {
+      client = c;
+      logger.info("MCP StandardNotes ready on HTTP");
+    },
+    async (e: unknown) => {
+      await new Promise<void>((r) => server.close(() => r()));
+      throw e;
+    },
+  );
+  return { server, port, ready };
 }
