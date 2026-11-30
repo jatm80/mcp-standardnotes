@@ -426,6 +426,20 @@ async function fullSync(state: ClientState): Promise<void> {
   }
 }
 
+// Conflict objects carry the server's (encrypted) item and metadata. Only the
+// conflict type and item uuid are safe to put in an error that reaches the
+// LLM and the logs.
+function describeConflict(conflict: unknown): string {
+  const c = conflict as {
+    type?: unknown;
+    unsaved_item?: { uuid?: unknown };
+    server_item?: { uuid?: unknown };
+  };
+  const type = typeof c.type === "string" ? c.type : "unknown";
+  const uuid = c.unsaved_item?.uuid ?? c.server_item?.uuid;
+  return `type=${type}` + (typeof uuid === "string" ? `, uuid=${uuid}` : "");
+}
+
 function toSummary(n: DecryptedNote): NoteSummary {
   return {
     uuid: n.uuid,
@@ -616,7 +630,7 @@ function buildClient(state: ClientState): SnClient {
       );
       throw new Error(
         `Server did not save tag ${next.uuid}` +
-          (conflict ? ` (conflict: ${JSON.stringify(conflict)})` : ""),
+          (conflict ? ` (conflict: ${describeConflict(conflict)})` : ""),
       );
     }
     const stored: DecryptedTag = {
@@ -836,7 +850,7 @@ function buildClient(state: ClientState): SnClient {
         );
         throw new Error(
           `Server did not save note ${uuid}` +
-            (conflict ? ` (conflict: ${JSON.stringify(conflict)})` : ""),
+            (conflict ? ` (conflict: ${describeConflict(conflict)})` : ""),
         );
       }
       state.notesCache.set(uuid, {

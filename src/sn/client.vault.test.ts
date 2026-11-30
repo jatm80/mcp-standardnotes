@@ -83,10 +83,12 @@ function raw(uuid: string, content_type: string) {
   };
 }
 
+let pullResponse: unknown;
+
 async function vault(notes: DecryptedNote[]) {
   notesByUuid.clear();
   for (const n of notes) notesByUuid.set(n.uuid, n);
-  syncMock.mockResolvedValue({
+  pullResponse = {
     retrieved_items: [
       raw(ITEMS_KEY, "SN|ItemsKey"),
       ...notes.map((n) => raw(n.uuid, "Note")),
@@ -94,7 +96,8 @@ async function vault(notes: DecryptedNote[]) {
     saved_items: [],
     conflicts: [],
     sync_token: "t",
-  });
+  };
+  syncMock.mockResolvedValue(pullResponse);
   return createClientFromSession({
     serverUrl: "https://api.standardnotes.com",
     email: "a@b.co",
@@ -148,5 +151,54 @@ describe("protected notes in client read paths", () => {
     expect(stats.averageTextBytes).toBe(3);
     expect(stats.byNoteType).toEqual({ "plain-text": 1 });
     expect(stats.notes).toEqual({ total: 2, active: 2, trashed: 0, protected: 1 });
+  });
+});
+
+describe("conflict errors do not echo server payloads", () => {
+  beforeEach(() => syncMock.mockReset());
+
+  const conflictWith = (uuid: string) => ({
+    retrieved_items: [],
+    saved_items: [],
+    conflicts: [
+      {
+        type: "uuid_conflict",
+        unsaved_item: { uuid, content: "004:LEAKED-CIPHERTEXT", enc_item_key: "004:LEAKED-KEY" },
+        server_item: { uuid, content: "004:LEAKED-SERVER", user_uuid: "LEAKED-USER" },
+      },
+    ],
+    sync_token: "t2",
+  });
+
+  // Pull syncs keep returning the vault; any push (items present) conflicts.
+  function conflictOnPush() {
+    syncMock.mockImplementation(
+      async (_cfg: unknown, params: { items?: Array<{ uuid: string }> }) =>
+        params?.items?.length ? conflictWith(params.items[0]!.uuid) : pullResponse,
+    );
+  }
+
+  it("createNote reports only the conflict type and uuid", async () => {
+    const client = await vault([]);
+    conflictOnPush();
+
+    const err = (await client
+      .createNote({ title: "t", text: "b" })
+      .catch((e: unknown) => e)) as Error;
+
+    expect(err.message).toMatch(/uuid_conflict/);
+    expect(err.message).not.toMatch(/LEAKED/);
+  });
+
+  it("createTag reports only the conflict type and uuid", async () => {
+    const client = await vault([]);
+    conflictOnPush();
+
+    const err = (await client
+      .createTag({ title: "t" })
+      .catch((e: unknown) => e)) as Error;
+
+    expect(err.message).toMatch(/uuid_conflict/);
+    expect(err.message).not.toMatch(/LEAKED/);
   });
 });
