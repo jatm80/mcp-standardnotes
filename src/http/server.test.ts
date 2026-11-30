@@ -412,3 +412,169 @@ describe("tool authorisation per scope", () => {
     expect(sn.deleteNote).toHaveBeenCalledWith(NOTE_UUID, true);
   });
 });
+
+describe("request controls", () => {
+  const { tokens, bearer } = mint({ reader: ["notes:read"] });
+  const listBody = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+
+  function post(
+    s: Started,
+    opts: { headers?: Record<string, string | number>; body?: string | Buffer } = {},
+  ) {
+    return send(s, {
+      method: "POST",
+      path: "/mcp",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Host: `127.0.0.1:${s.port}`,
+        Authorization: `Bearer ${bearer.reader}`,
+        ...opts.headers,
+      },
+      body: opts.body ?? listBody,
+    });
+  }
+
+  it("answers 503 with Retry-After before the initial sync has finished", async () => {
+    const s = await start({ tokens, getClient: () => undefined });
+    const res = await post(s);
+    expect(res.status).toBe(503);
+    expect(res.headers["retry-after"]).toBeDefined();
+  });
+
+  it.each(["text/plain", "application/x-www-form-urlencoded", "application/jsonx", ""])(
+    "answers 415 for Content-Type %j",
+    async (ct) => {
+      const s = await start({ tokens, getClient: fakeSn });
+      expect((await post(s, { headers: { "Content-Type": ct } })).status).toBe(415);
+    },
+  );
+
+  it("accepts application/json with parameters", async () => {
+    const s = await start({ tokens, getClient: fakeSn });
+    const res = await post(s, {
+      headers: { "Content-Type": "Application/JSON; charset=utf-8" },
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("answers 415 before reading a non-JSON body", async () => {
+    const s = await start({ tokens, getClient: fakeSn });
+    const res = await post(s, {
+      headers: { "Content-Type": "text/plain" },
+      body: "hello there",
+    });
+    expect(res.status).toBe(415);
+  });
+
+  it("answers 400 with a JSON-RPC parse error for malformed JSON", async () => {
+    const s = await start({ tokens, getClient: fakeSn });
+    const res = await post(s, { body: "{not json" });
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body)).toMatchObject({
+      jsonrpc: "2.0",
+      error: { code: -32700 },
+      id: null,
+    });
+  });
+
+  describe("body size limit", () => {
+    const small = { maxBodyBytes: 1024 } as HttpConfig;
+
+    it("answers 413 when Content-Length exceeds the limit", async () => {
+      const s = await start({ tokens, getClient: fakeSn, config: small });
+      const res = await post(s, { body: Buffer.alloc(4096, 0x20) });
+      expect(res.status).toBe(413);
+    });
+
+    it("answers 413 for a chunked body that grows past the limit", async () => {
+      const s = await start({ tokens, getClient: fakeSn, config: small });
+      const res = await new Promise<Res>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: s.port,
+            method: "POST",
+            path: "/mcp",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+              Host: `127.0.0.1:${s.port}`,
+              Authorization: `Bearer ${bearer.reader}`,
+              "Transfer-Encoding": "chunked",
+            },
+          },
+          (r) => {
+            r.resume();
+            r.on("end", () =>
+              resolve({ status: r.statusCode ?? 0, headers: r.headers, body: "" }),
+            );
+          },
+        );
+        req.on("error", reject);
+        // Keep streaming without ever ending: the server must answer once
+        // the limit is crossed rather than wait for the whole body.
+        const timer = setInterval(() => {
+          if (!req.destroyed) req.write(Buffer.alloc(512, 0x20));
+        }, 5);
+        req.on("close", () => clearInterval(timer));
+        setTimeout(() => clearInterval(timer), 3000);
+      });
+      expect(res.status).toBe(413);
+    });
+
+    it("accepts a body at the limit", async () => {
+      const s = await start({ tokens, getClient: fakeSn, config: small });
+      const body = listBody.padEnd(1024, " ");
+      expect((await post(s, { body })).status).toBe(200);
+    });
+  });
+
+  it("answers 429 with Retry-After once a token exceeds its rate limit", async () => {
+    const two = mint({ a: ["notes:read"], b: ["notes:read"] });
+    const s = await start({
+      tokens: two.tokens,
+      getClient: fakeSn,
+      config: { rateLimitPerMin: 2 } as HttpConfig,
+    });
+    const as = (id: string) =>
+      post(s, { headers: { Authorization: `Bearer ${two.bearer[id]}` } });
+    expect((await as("a")).status).toBe(200);
+    expect((await as("a")).status).toBe(200);
+    const limited = await as("a");
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    // Buckets are per token.
+    expect((await as("b")).status).toBe(200);
+  });
+
+  it("answers 503 when MCP_HTTP_MAX_CONCURRENT requests are already in flight", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const sn = fakeSn();
+    vi.mocked(sn.getNote).mockImplementation(async () => {
+      await gate;
+      return undefined;
+    });
+    const s = await start({
+      tokens,
+      getClient: () => sn,
+      config: { maxConcurrent: 1 } as HttpConfig,
+    });
+    const callBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "notes_get", arguments: { uuid: NOTE_UUID } },
+    });
+    const first = post(s, { body: callBody });
+    await vi.waitFor(() => expect(sn.getNote).toHaveBeenCalled());
+    const second = await post(s);
+    expect(second.status).toBe(503);
+    expect(second.headers["retry-after"]).toBeDefined();
+    release();
+    expect((await first).status).toBe(200);
+    // The slot is freed once the first request completes.
+    await vi.waitFor(async () => expect((await post(s)).status).toBe(200));
+  });
+});

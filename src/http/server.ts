@@ -11,6 +11,7 @@ import { buildMcpServer } from "../server.js";
 import type { SnClient } from "../sn/client.js";
 import type { AddressInfo } from "node:net";
 import type { HttpConfig } from "./config.js";
+import { RateLimiter } from "./rateLimit.js";
 import { allowedTools } from "./scopes.js";
 import { authenticate, type TokenEntry } from "./tokens.js";
 
@@ -37,6 +38,52 @@ function sendJson(
   res.end(payload);
 }
 
+class BodyTooLarge extends Error {}
+
+/** Reads the body, failing as soon as it exceeds `limit` bytes rather than
+ * after buffering it all. */
+function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > limit) {
+      reject(new BodyTooLarge());
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const onData = (c: Buffer) => {
+      size += c.length;
+      if (size > limit) {
+        req.off("data", onData);
+        req.off("end", onEnd);
+        reject(new BodyTooLarge());
+        return;
+      }
+      chunks.push(c);
+    };
+    const onEnd = () => resolve(Buffer.concat(chunks));
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", reject);
+  });
+}
+
+/** Answers 413 and drops the connection: the rest of the body is never read. */
+function rejectTooLarge(res: ServerResponse): void {
+  const payload = JSON.stringify({ error: "request body too large" });
+  res.writeHead(413, {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(payload),
+    Connection: "close",
+  });
+  res.end(payload, () => res.socket?.destroy());
+}
+
+function isJson(contentType: string | undefined): boolean {
+  const media = contentType?.split(";")[0]?.trim().toLowerCase();
+  return media === "application/json";
+}
+
 function hostAllowed(
   host: string | undefined,
   allowed: readonly string[],
@@ -51,6 +98,8 @@ function hostAllowed(
 
 export function createHttpServer(deps: HttpServerDeps): Server {
   const { config } = deps;
+  const limiter = new RateLimiter(config.rateLimitPerMin);
+  let inFlight = 0;
   const defaultHosts = (): string[] => {
     const { port } = server.address() as AddressInfo;
     return [`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`];
@@ -104,6 +153,17 @@ export function createHttpServer(deps: HttpServerDeps): Server {
     res: ServerResponse,
     entry: TokenEntry,
   ): Promise<void> {
+    if (inFlight >= config.maxConcurrent) {
+      sendJson(res, 503, { error: "server busy" }, { "Retry-After": "1" });
+      return;
+    }
+    inFlight++;
+    res.on("close", () => inFlight--);
+    const wait = limiter.take(entry.id);
+    if (wait > 0) {
+      sendJson(res, 429, { error: "rate limited" }, { "Retry-After": String(wait) });
+      return;
+    }
     const allowed = allowedTools(entry.scopes, deps.policy);
     if (allowed.size === 0) {
       // An McpServer with no tools answers tools/list with "Method not
@@ -114,10 +174,33 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       return;
     }
     const client = deps.getClient();
-    if (!client) return;
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!client) {
+      sendJson(res, 503, { error: "starting" }, { "Retry-After": "5" });
+      return;
+    }
+    if (!isJson(req.headers["content-type"])) {
+      sendJson(res, 415, { error: "Content-Type must be application/json" });
+      return;
+    }
+    let raw: Buffer;
+    try {
+      raw = await readBody(req, config.maxBodyBytes);
+    } catch (e) {
+      if (e instanceof BodyTooLarge) rejectTooLarge(res);
+      else res.destroy();
+      return;
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(raw.toString("utf8"));
+    } catch {
+      sendJson(res, 400, {
+        jsonrpc: "2.0",
+        error: { code: -32700, message: "Parse error" },
+        id: null,
+      });
+      return;
+    }
 
     // Stateless: a fresh McpServer + transport per request, sharing the one
     // SnClient. The server only knows the tools this token may use.
