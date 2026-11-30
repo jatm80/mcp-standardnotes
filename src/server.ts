@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { PERMANENT_DELETE } from "./http/scopes.js";
 import { logger } from "./security/logger.js";
 import { loadPolicy, type Policy } from "./security/policy.js";
 import { createClientFromSession, type SnClient } from "./sn/client.js";
@@ -40,12 +41,58 @@ function requiredEnv(name: string): string {
   return v;
 }
 
+/** Per-caller tool authorisation (HTTP mode); stdio passes none. */
+export interface ToolAccess {
+  /** Tool names the caller may use: token scopes ∩ policy (http/scopes.ts). */
+  allowed: ReadonlySet<string>;
+}
+
 /**
  * Builds the MCP server with the tools the policy allows. Under
  * SN_READ_ONLY only read tools are registered, so write tools never appear in
  * tools/list; the handlers refuse writes as well (defence in depth).
+ * With `access`, tools outside `access.allowed` are not registered either.
  */
-export function buildMcpServer(client: SnClient, policy: Policy): McpServer {
+function registrable(allowed: ReadonlySet<string>, name: string): boolean {
+  return (
+    allowed.has(name) ||
+    (name === "notes_delete" && allowed.has(PERMANENT_DELETE))
+  );
+}
+
+/** Permission a single call needs; only notes_delete depends on its args. */
+function permissionFor(name: string, args: unknown): string {
+  const permanent =
+    name === "notes_delete" &&
+    (args as { permanent?: unknown } | undefined)?.permanent === true;
+  return permanent ? PERMANENT_DELETE : name;
+}
+
+/** Defence in depth: re-check authorisation on every call, not only at
+ * registration time. */
+function guarded<A, R>(
+  access: ToolAccess,
+  name: string,
+  handler: (args: A) => Promise<R>,
+): (args: A) => Promise<R> {
+  return async (args: A) => {
+    const needed = permissionFor(name, args);
+    if (!access.allowed.has(needed)) {
+      throw new Error(
+        needed === PERMANENT_DELETE
+          ? "Permanent deletion is not authorised for this caller (requires the notes:purge scope)."
+          : `${name} is not authorised for this caller.`,
+      );
+    }
+    return handler(args);
+  };
+}
+
+export function buildMcpServer(
+  client: SnClient,
+  policy: Policy,
+  access?: ToolAccess,
+): McpServer {
   const h = registerNoteHandlers(client, policy);
   const t = registerTagHandlers(client, policy);
 
@@ -72,7 +119,13 @@ export function buildMcpServer(client: SnClient, policy: Policy): McpServer {
   ): void => {
     if (kind === "write" && policy.readOnly) return;
     if (name === "tags_delete" && !policy.allowTagDelete) return;
-    server.tool(name, description, shape, handler);
+    if (access && !registrable(access.allowed, name)) return;
+    server.tool(
+      name,
+      description,
+      shape,
+      access ? guarded(access, name, handler) : handler,
+    );
   };
 
   tool(
