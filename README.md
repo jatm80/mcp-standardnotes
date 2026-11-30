@@ -135,7 +135,7 @@ claude mcp add --transport http standardnotes https://notes.example.com/mcp --he
 | `MCP_ALLOWED_ORIGINS` | *none* | Accepted `Origin` values. Requests without `Origin` are allowed. |
 | `MCP_HTTP_MAX_BODY_BYTES` | `12582912` | Request body cap (12 MiB). |
 | `MCP_RATE_LIMIT_PER_MIN` | `120` | Requests per minute per token. |
-| `MCP_HTTP_MAX_CONCURRENT` | `16` | Maximum in-flight `/mcp` requests. |
+| `MCP_HTTP_MAX_CONCURRENT` | `1` | Maximum in-flight `/mcp` requests. Keep at `1` until sync/refresh serialisation lands (Plan.md PR 2); concurrent requests can race the rotating refresh token. |
 
 Client setup for Claude Code, n8n and Hermes, the scope table, status codes and the threat model: [docs/http-transport.md](./docs/http-transport.md).
 

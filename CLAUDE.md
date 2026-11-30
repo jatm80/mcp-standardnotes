@@ -104,7 +104,7 @@ First boot triggers an interactive login (stdin prompt outside MCP, via `npm run
 - **Legacy protocol 003**: refuse accounts not migrated to 004 with a clear error — no workaround.
 - **Rate limiting**: the SN server rate-limits auth (~5/min). Don't retry in a loop on 429.
 - **MCP stdio**: any `console.log` breaks the protocol. Use `console.error` for logs, or a logger that only writes to stderr. In HTTP mode stdout stays unused too.
-- **HTTP mode concurrency**: requests run concurrently against one shared `SnClient`; sync/refresh serialisation lands in PR 2. Until then `MCP_HTTP_MAX_CONCURRENT=1` serialises requests if needed.
+- **HTTP mode concurrency**: one shared `SnClient` serves all requests, and sync/refresh serialisation lands in PR 2. Until then `MCP_HTTP_MAX_CONCURRENT` defaults to `1`; do not raise the default before PR 2.
 
 ## Tests
 

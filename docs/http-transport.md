@@ -82,7 +82,7 @@ It listens on `127.0.0.1:8080` by default.
 | `MCP_ALLOWED_ORIGINS` | *none* | Comma-separated accepted `Origin` values (`https://host[:port]`). Requests without `Origin` (non-browser clients) are allowed; a request with any other `Origin` gets `403`. No CORS headers are ever sent. |
 | `MCP_HTTP_MAX_BODY_BYTES` | `12582912` (12 MiB) | Request body cap, enforced while streaming. Enough for a 10 MB note in JSON. |
 | `MCP_RATE_LIMIT_PER_MIN` | `120` | Requests per minute per token (token bucket). |
-| `MCP_HTTP_MAX_CONCURRENT` | `16` | Maximum in-flight `/mcp` requests across all tokens. |
+| `MCP_HTTP_MAX_CONCURRENT` | `1` | Maximum in-flight `/mcp` requests across all tokens. Defaults to `1` because sync and session refresh are not serialised yet (Plan.md PR 2); raising it risks concurrent token refreshes losing the session. |
 
 The `SN_*` policy flags still apply and cap every token: `SN_READ_ONLY` removes
 every write tool, `SN_ALLOW_PERMANENT_DELETE` is still needed for purges, and
@@ -285,7 +285,8 @@ in tool responses.
 - **Unchanged:** the master key and the session stay in the server process and
   the OS keychain; nothing new is written to disk.
 
-**Known limitation:** requests run concurrently against one shared Standard
-Notes client. Serialising sync and token refresh is planned separately. Until
-then, `MCP_HTTP_MAX_CONCURRENT=1` serialises requests if you see session-refresh
-races with several busy clients.
+**Known limitation:** sync and token refresh on the shared Standard Notes
+client are not serialised yet (planned separately). That is why
+`MCP_HTTP_MAX_CONCURRENT` defaults to `1`, which processes one request at a
+time. Raising it before serialisation lands risks concurrent token refreshes
+losing the session.

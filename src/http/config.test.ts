@@ -31,7 +31,7 @@ describe("loadHttpConfig", () => {
       allowedOrigins: [],
       maxBodyBytes: 12 * 1024 * 1024,
       rateLimitPerMin: 120,
-      maxConcurrent: 16,
+      maxConcurrent: 1,
     });
   });
 });

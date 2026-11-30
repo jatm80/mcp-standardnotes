@@ -114,6 +114,8 @@ export function loadHttpConfig(env: Env = process.env): HttpConfig {
     allowedOrigins: originList(env),
     maxBodyBytes: int(env, "MCP_HTTP_MAX_BODY_BYTES", 12 * 1024 * 1024, 1),
     rateLimitPerMin: int(env, "MCP_RATE_LIMIT_PER_MIN", 120, 1),
-    maxConcurrent: int(env, "MCP_HTTP_MAX_CONCURRENT", 16, 1),
+    // Default 1: sync and token refresh are not serialised yet, and concurrent
+    // 401s can race the rotating refresh token and lose the session.
+    maxConcurrent: int(env, "MCP_HTTP_MAX_CONCURRENT", 1, 1),
   };
 }
