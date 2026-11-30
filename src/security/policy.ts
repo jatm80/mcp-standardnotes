@@ -30,3 +30,13 @@ export function loadPolicy(env: Env = process.env): Policy {
     hideProtected: flag(env, "SN_HIDE_PROTECTED", false),
   };
 }
+
+/** Defence in depth: write handlers call this even though SN_READ_ONLY
+ * already keeps them out of the registered tool list. */
+export function assertWritable(policy: Policy, tool: string): void {
+  if (policy.readOnly) {
+    throw new Error(
+      `${tool} is unavailable: this server runs in read-only mode (SN_READ_ONLY=true).`,
+    );
+  }
+}

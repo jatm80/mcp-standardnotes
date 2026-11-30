@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertWritable, loadPolicy, type Policy } from "../security/policy.js";
 import type { SnClient } from "../sn/client.js";
 import { refuseWrite } from "./notes.js";
 
@@ -45,7 +46,10 @@ export const tagsDetachInput = tagsAttachInput;
 
 export const syncInput = z.object({});
 
-export function registerTagHandlers(client: SnClient) {
+export function registerTagHandlers(
+  client: SnClient,
+  policy: Policy = loadPolicy({}),
+) {
   // Linking a tag rewrites the tag, not the note, but the user's protected /
   // edit-lock flags still mean "do not touch this note via MCP".
   const assertNoteLinkable = async (noteUuid: string, op: string) => {
@@ -65,24 +69,34 @@ export function registerTagHandlers(client: SnClient) {
       return tag;
     },
     tags_create: async (raw: unknown) => {
+      assertWritable(policy, "tags_create");
       const args = tagsCreateInput.parse(raw);
       const uuid = await client.createTag(args);
       await client.sync();
       return { uuid };
     },
     tags_update: async (raw: unknown) => {
+      assertWritable(policy, "tags_update");
       const args = tagsUpdateInput.parse(raw);
       await client.updateTag(args);
       await client.sync();
       return { ok: true };
     },
     tags_delete: async (raw: unknown) => {
+      assertWritable(policy, "tags_delete");
       const { uuid } = tagsDeleteInput.parse(raw);
+      if (!policy.allowTagDelete) {
+        throw new Error(
+          "Tag deletion is disabled on this server (tags have no trash, so " +
+            "deletion is permanent). Set SN_ALLOW_TAG_DELETE=true to enable it.",
+        );
+      }
       await client.deleteTag(uuid);
       await client.sync();
       return { ok: true };
     },
     tags_attach: async (raw: unknown) => {
+      assertWritable(policy, "tags_attach");
       const { noteUuid, tagUuid } = tagsAttachInput.parse(raw);
       await assertNoteLinkable(noteUuid, "attach a tag to it");
       await client.attachTag(noteUuid, tagUuid);
@@ -90,6 +104,7 @@ export function registerTagHandlers(client: SnClient) {
       return { ok: true };
     },
     tags_detach: async (raw: unknown) => {
+      assertWritable(policy, "tags_detach");
       const { noteUuid, tagUuid } = tagsDetachInput.parse(raw);
       await assertNoteLinkable(noteUuid, "detach a tag from it");
       await client.detachTag(noteUuid, tagUuid);

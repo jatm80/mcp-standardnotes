@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { loadPolicy, type Policy } from "../security/policy.js";
+import { assertWritable, loadPolicy, type Policy } from "../security/policy.js";
 import type { SnClient } from "../sn/client.js";
 import { NOTE_TYPES, type Note, type NoteSummary } from "../sn/types.js";
 
@@ -131,18 +131,21 @@ export function registerNoteHandlers(
       return note;
     },
     notes_create: async (raw: unknown) => {
+      assertWritable(policy, "notes_create");
       const args = createInput.parse(raw);
       const uuid = await client.createNote(args);
       await client.sync();
       return { uuid };
     },
     notes_create_many: async (raw: unknown) => {
+      assertWritable(policy, "notes_create_many");
       const { notes } = createManyInput.parse(raw);
       const created = await client.createNotesBatch(notes);
       await client.sync();
       return { created };
     },
     notes_update: async (raw: unknown) => {
+      assertWritable(policy, "notes_update");
       const args = updateInput.parse(raw);
       const existing = await client.getNote(args.uuid);
       if (existing && (existing.protected || existing.locked)) {
@@ -153,7 +156,15 @@ export function registerNoteHandlers(
       return { ok: true };
     },
     notes_delete: async (raw: unknown) => {
+      assertWritable(policy, "notes_delete");
       const { uuid, permanent } = deleteInput.parse(raw);
+      if (permanent && !policy.allowPermanentDelete) {
+        throw new Error(
+          "Permanent deletion is disabled on this server. Omit `permanent` to " +
+            "move the note to the trash, or ask the operator to set " +
+            "SN_ALLOW_PERMANENT_DELETE=true.",
+        );
+      }
       const existing = await client.getNote(uuid);
       if (existing && (existing.protected || existing.locked)) {
         refuseWrite(existing, "delete");

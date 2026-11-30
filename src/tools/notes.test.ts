@@ -133,6 +133,29 @@ describe("tool input validation", () => {
     );
   });
 
+  it("notes_delete refuses permanent:true unless SN_ALLOW_PERMANENT_DELETE=true", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(
+      h.notes_delete({ uuid: "11111111-1111-4111-8111-111111111111", permanent: true }),
+    ).rejects.toThrow(/SN_ALLOW_PERMANENT_DELETE/);
+    expect(c.getNote).not.toHaveBeenCalled();
+    expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_delete purges when permanent:true and the operator opted in", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(
+      c,
+      loadPolicy({ SN_ALLOW_PERMANENT_DELETE: "true" }),
+    );
+    await h.notes_delete({ uuid: "11111111-1111-4111-8111-111111111111", permanent: true });
+    expect(c.deleteNote).toHaveBeenCalledWith(
+      "11111111-1111-4111-8111-111111111111",
+      true,
+    );
+  });
+
   it("notes_create syncs after create", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);
@@ -337,5 +360,30 @@ describe("protected/locked enforcement", () => {
     const h = registerNoteHandlers(c);
     await expect(h.notes_delete({ uuid })).rejects.toThrow(/edit-locked/i);
     expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+});
+
+describe("read-only mode (SN_READ_ONLY) at handler level", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+  const readOnly = loadPolicy({ SN_READ_ONLY: "true" });
+
+  it.each([
+    ["notes_create", { title: "t", text: "b" }],
+    ["notes_create_many", { notes: [{ title: "t", text: "b" }] }],
+    ["notes_update", { uuid, text: "b" }],
+    ["notes_delete", { uuid }],
+  ] as const)("%s refuses to write", async (tool, args) => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c, readOnly);
+    await expect(h[tool](args)).rejects.toThrow(/read-only/);
+    expect(c.createNote).not.toHaveBeenCalled();
+    expect(c.createNotesBatch).not.toHaveBeenCalled();
+    expect(c.updateNote).not.toHaveBeenCalled();
+    expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("read tools still work", async () => {
+    const h = registerNoteHandlers(fakeClient(), readOnly);
+    await expect(h.notes_list({})).resolves.toEqual([]);
   });
 });
