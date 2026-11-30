@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 // Keep the keychain (native keytar) out of this unit test.
@@ -56,5 +57,23 @@ describe("buildMcpServer tool registration", () => {
     const names = await toolNames({ SN_ALLOW_TAG_DELETE: "false" });
     expect(names).not.toContain("tags_delete");
     expect(names).toContain("tags_create");
+  });
+});
+
+describe("buildMcpServer identity", () => {
+  it("reports the package.json version to clients", async () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    ) as { version: string };
+    const server = buildMcpServer({} as SnClient, loadPolicy({}));
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await client.connect(clientT);
+    expect(client.getServerVersion()).toMatchObject({
+      name: "mcp-standardnotes",
+      version: pkg.version,
+    });
+    await client.close();
   });
 });

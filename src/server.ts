@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -28,6 +29,11 @@ import {
   tagsUpdateInput,
 } from "./tools/tags.js";
 
+const require = createRequire(import.meta.url);
+const { version: PKG_VERSION } = require("../package.json") as {
+  version: string;
+};
+
 function requiredEnv(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`Missing required env var: ${name}`);
@@ -45,7 +51,7 @@ export function buildMcpServer(client: SnClient, policy: Policy): McpServer {
 
   const server = new McpServer({
     name: "mcp-standardnotes",
-    version: "0.1.0",
+    version: PKG_VERSION,
   });
 
   const wrap =
