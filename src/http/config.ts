@@ -14,8 +14,11 @@ export interface HttpConfig {
   host: string;
   port: number;
   tokensFile: string;
-  /** Accepted `Host` header values (DNS-rebinding protection). */
-  allowedHosts: string[];
+  /**
+   * Accepted `Host` header values (DNS-rebinding protection). Unset means
+   * localhost, 127.0.0.1 and [::1] at the port actually bound.
+   */
+  allowedHosts?: string[];
   /** Accepted `Origin` header values; requests without Origin are allowed. */
   allowedOrigins: string[];
   maxBodyBytes: number;
@@ -107,11 +110,7 @@ export function loadHttpConfig(env: Env = process.env): HttpConfig {
     host,
     port,
     tokensFile,
-    allowedHosts: hostList(env) ?? [
-      `localhost:${port}`,
-      `127.0.0.1:${port}`,
-      `[::1]:${port}`,
-    ],
+    allowedHosts: hostList(env),
     allowedOrigins: originList(env),
     maxBodyBytes: int(env, "MCP_HTTP_MAX_BODY_BYTES", 12 * 1024 * 1024, 1),
     rateLimitPerMin: int(env, "MCP_RATE_LIMIT_PER_MIN", 120, 1),

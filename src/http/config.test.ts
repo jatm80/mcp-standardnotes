@@ -27,7 +27,7 @@ describe("loadHttpConfig", () => {
       host: "127.0.0.1",
       port: 8080,
       tokensFile: "/run/secrets/tokens.json",
-      allowedHosts: ["localhost:8080", "127.0.0.1:8080", "[::1]:8080"],
+      allowedHosts: undefined,
       allowedOrigins: [],
       maxBodyBytes: 12 * 1024 * 1024,
       rateLimitPerMin: 120,
@@ -105,9 +105,9 @@ describe("loadHttpConfig allowlists", () => {
     expect(cfg.allowedOrigins).toEqual(["https://n8n.example.com"]);
   });
 
-  it("follows the configured port in the default Host allowlist", () => {
-    expect(loadHttpConfig({ ...base, MCP_HTTP_PORT: "9000" }).allowedHosts).toEqual(
-      ["localhost:9000", "127.0.0.1:9000", "[::1]:9000"],
+  it("leaves the Host allowlist unset (loopback at the bound port) by default", () => {
+    expect(loadHttpConfig({ ...base, MCP_ALLOWED_HOSTS: " " }).allowedHosts).toBe(
+      undefined,
     );
   });
 
