@@ -133,9 +133,9 @@ Each `/mcp` request writes one redacted line to stderr:
 
 Tool arguments, results, note content and tokens are never logged.
 
-## Behind an Ingress
+## Behind an Ingress or Gateway
 
-The server works behind any Ingress controller. Nothing in it is tied to one
+The server works behind any Ingress controller or Gateway API implementation. Nothing in it is tied to one
 controller. Traefik is used as the example below, but the same points apply to
 ingress-nginx, HAProxy and others.
 
@@ -184,9 +184,40 @@ spec:
                   number: 8080
 ```
 
-Only `/mcp` is routed. `/healthz` and `/readyz` are for kubelet probes and stay
-inside the cluster. The Helm chart (PR 3 in `Plan.md`) will generate this
-Ingress from values.
+### Gateway API (`HTTPRoute`)
+
+With the Gateway API, TLS is configured on the Gateway's `HTTPS` listener, and
+the route only attaches to it. Use a listener that terminates TLS, and add the
+route's hostname to `MCP_ALLOWED_HOSTS`. Request-body limits are not part of
+the Gateway API spec, so check your implementation's default against 12 MiB.
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-standardnotes
+spec:
+  parentRefs:
+    - name: internal-gateway      # your Gateway
+      namespace: gateway-system
+      sectionName: https          # an HTTPS listener
+  hostnames: [notes.internal.example]
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /mcp
+      backendRefs:
+        - name: mcp-standardnotes
+          port: 8080
+```
+
+This uses only core `HTTPRoute` fields, so it works with Traefik's Gateway
+provider, Cilium, Envoy Gateway, Istio and other conformant implementations.
+
+In both cases only `/mcp` is routed. `/healthz` and `/readyz` are for kubelet
+probes and stay inside the cluster. The Helm chart (PR 3 in `Plan.md`) will
+generate either the Ingress or the HTTPRoute from values.
 
 ## Client setup
 

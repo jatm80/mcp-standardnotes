@@ -197,6 +197,14 @@ Each PR has its own branch from up-to-date `main`, its own PR, CI green includin
   - TLS is required: the template fails if `ingress.enabled` and `ingress.tls` is empty;
   - `MCP_ALLOWED_HOSTS` is derived from `ingress.hosts` automatically;
   - a documented Traefik example (`router.entrypoints`, `router.tls` annotations). No controller-specific CRDs (e.g. Traefik `IngressRoute`/`Middleware`) are required; examples only.
+- Optional Gateway API **`HTTPRoute`** (`gateway.networking.k8s.io/v1`), as an alternative to the Ingress:
+  - `httpRoute.enabled` (default `false`), `httpRoute.parentRefs` (Gateway `name`/`namespace`/`sectionName`, free-form so any implementation works: Traefik, Cilium, Envoy Gateway, Istio, …), `httpRoute.hostnames`, `httpRoute.annotations`/`labels`;
+  - one rule: an `Exact` path match on `/mcp` → the ClusterIP Service;
+  - TLS is configured on the Gateway listener, not the route. The template fails if `parentRefs` is empty, and the docs require the referenced listener to be `HTTPS`;
+  - `MCP_ALLOWED_HOSTS` is derived from `httpRoute.hostnames`;
+  - enabling both `ingress` and `httpRoute` fails the render, to avoid accidental double exposure;
+  - only the core, GA `HTTPRoute` fields are used, with no implementation-specific filters or policies;
+  - the NetworkPolicy ingress rule takes a configurable selector for the Gateway's data-plane pods (by default the same selector used for the Ingress controller).
 - **NetworkPolicies**:
   - default-deny ingress and egress;
   - ingress only from configured namespace/pod selectors (Hermes, n8n, ingress controller);
@@ -232,7 +240,7 @@ Each PR has its own branch from up-to-date `main`, its own PR, CI green includin
 4. **Cluster CNI**: is Cilium (FQDN egress policies) available, or should the chart rely on an egress proxy or `ipBlock`?
 5. **`server.json` / npm metadata**: remove entirely (fork is not published to npm or the MCP Registry), or keep for upstream-merge friendliness?
 6. ~~**Ingress**: will remote clients (e.g. Claude Code on a laptop) reach the server through a public Ingress, or only in-cluster or over a VPN/mesh?~~
-   **Decided:** remote clients connect through a Kubernetes Ingress. The chart stays **controller-agnostic** because the repository is public: users set their own `ingressClassName` and annotations. It must work out of the box with **Traefik**. The maintainer's own deployment uses a private Ingress, but no private or environment-specific values are committed.
+   **Decided:** remote clients connect through a Kubernetes Ingress. The chart stays **controller-agnostic** because the repository is public: users set their own `ingressClassName` and annotations. It must work out of the box with **Traefik**, and must also support the Gateway API (`HTTPRoute`) as an alternative to `Ingress`. The maintainer's own deployment uses a private Ingress, but no private or environment-specific values are committed.
 7. **Protected notes**: keep "masked in listings" as the default, or hide them completely (`SN_HIDE_PROTECTED=true`) by default in HTTP mode?
 8. ~~**Upstream**: should any PR 0 fixes (F2, F3, F4, A3) also be proposed upstream to `lozit/mcp-standardnotes`?~~
    **Decided:** all work stays on the fork (`jatm80/mcp-standardnotes`) for now. Upstream PRs will be considered only after the changes have been tested in the homelab. Each one needs a separate, explicit go-ahead from the maintainer.
