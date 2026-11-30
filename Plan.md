@@ -227,4 +227,5 @@ Each PR has its own branch from up-to-date `main`, its own PR, CI green includin
 5. **`server.json` / npm metadata**: remove entirely (fork is not published to npm or the MCP Registry), or keep for upstream-merge friendliness?
 6. **Ingress**: will remote clients (e.g. Claude Code on a laptop) reach the server through a public Ingress, or only in-cluster or over a VPN/mesh? This affects default exposure and whether mTLS or an OIDC proxy should be added in front.
 7. **Protected notes**: keep "masked in listings" as the default, or hide them completely (`SN_HIDE_PROTECTED=true`) by default in HTTP mode?
-8. **Upstream**: should any PR 0 fixes (F2, F3, F4, A3) also be proposed upstream to `lozit/mcp-standardnotes`?
+8. ~~**Upstream**: should any PR 0 fixes (F2, F3, F4, A3) also be proposed upstream to `lozit/mcp-standardnotes`?~~
+   **Decided:** all work stays on the fork (`jatm80/mcp-standardnotes`) for now. Upstream PRs will be considered only after the changes have been tested in the homelab. Each one needs a separate, explicit go-ahead from the maintainer.
