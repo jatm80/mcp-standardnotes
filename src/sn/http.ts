@@ -183,6 +183,11 @@ async function snFetch<T>(url: string, init: RequestInit): Promise<T> {
     ...init,
     headers,
     dispatcher: getDispatcher(),
+    // Never follow redirects: a 307/308 re-sends the POST body (the derived
+    // serverPassword on /v2/login, the bearer token on same-origin hops) to
+    // wherever Location points. "manual" hands us the 3xx so we can fail
+    // with a clear error instead of undici's opaque "fetch failed".
+    redirect: "manual" as const,
   };
   // Two-step cast via unknown: @types/node ≥26 makes DOM Headers extend
   // SpecIterableIterator (with .map/.filter/.take/.drop), while undici's own
@@ -195,6 +200,16 @@ async function snFetch<T>(url: string, init: RequestInit): Promise<T> {
     url,
     finalInit as unknown as Parameters<typeof fetch>[1],
   );
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel();
+    throw new SnApiError(
+      `Unexpected redirect (HTTP ${res.status}) from Standard Notes server — ` +
+        `refusing to follow. Check SN_SERVER_URL points at the API endpoint itself.`,
+      "unexpected-redirect",
+      res.status,
+      undefined,
+    );
+  }
   if (res.status === 429) {
     const retryAfter = res.headers.get("retry-after");
     const hint = retryAfter ? ` Retry after ${retryAfter}s.` : "";
