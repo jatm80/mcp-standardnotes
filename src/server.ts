@@ -2,7 +2,10 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { loadHttpConfig, loadTransport } from "./http/config.js";
 import { PERMANENT_DELETE } from "./http/scopes.js";
+import { startHttpServer } from "./http/server.js";
+import { loadTokensFile } from "./http/tokens.js";
 import { logger } from "./security/logger.js";
 import { loadPolicy, type Policy } from "./security/policy.js";
 import { createClientFromSession, type SnClient } from "./sn/client.js";
@@ -255,9 +258,25 @@ export function buildMcpServer(
 }
 
 export async function startServer(): Promise<void> {
+  const mode = loadTransport();
   const serverUrl = resolveServerUrl();
   const policy = loadPolicy();
   const email = requiredEnv("SN_EMAIL");
+
+  if (mode === "http") {
+    // Validate every HTTP setting and the tokens file before touching the
+    // session, so a misconfiguration never costs an SN auth attempt.
+    const config = loadHttpConfig();
+    const tokens = loadTokensFile(config.tokensFile);
+    const { ready } = await startHttpServer({
+      config,
+      policy,
+      tokens,
+      connect: () => createClientFromSession({ serverUrl, email }),
+    });
+    await ready;
+    return;
+  }
 
   const client = await createClientFromSession({ serverUrl, email });
   const server = buildMcpServer(client, policy);
