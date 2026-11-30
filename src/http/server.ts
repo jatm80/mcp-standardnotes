@@ -4,10 +4,14 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { logger } from "../security/logger.js";
 import type { Policy } from "../security/policy.js";
+import { buildMcpServer } from "../server.js";
 import type { SnClient } from "../sn/client.js";
 import type { AddressInfo } from "node:net";
 import type { HttpConfig } from "./config.js";
+import { allowedTools } from "./scopes.js";
 import { authenticate, type TokenEntry } from "./tokens.js";
 
 export interface HttpServerDeps {
@@ -92,6 +96,50 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       sendJson(res, 401, { error: "unauthorized" }, { "WWW-Authenticate": "Bearer" });
       return;
     }
+    void handleMcp(req, res, entry);
   });
+
+  async function handleMcp(
+    req: IncomingMessage,
+    res: ServerResponse,
+    entry: TokenEntry,
+  ): Promise<void> {
+    const allowed = allowedTools(entry.scopes, deps.policy);
+    if (allowed.size === 0) {
+      // An McpServer with no tools answers tools/list with "Method not
+      // found"; say what is actually wrong instead.
+      sendJson(res, 403, {
+        error: "no tools permitted for this token under the server policy",
+      });
+      return;
+    }
+    const client = deps.getClient();
+    if (!client) return;
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+
+    // Stateless: a fresh McpServer + transport per request, sharing the one
+    // SnClient. The server only knows the tools this token may use.
+    const mcp = buildMcpServer(client, deps.policy, { allowed });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    res.on("close", () => {
+      void transport.close();
+      void mcp.close();
+    });
+    try {
+      await mcp.connect(transport);
+      await transport.handleRequest(req, res, body);
+    } catch (e) {
+      logger.error("MCP request failed", {
+        message: e instanceof Error ? e.message : String(e),
+      });
+      if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
+    }
+  }
+
   return server;
 }

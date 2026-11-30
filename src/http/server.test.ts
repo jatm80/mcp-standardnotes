@@ -1,3 +1,5 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +12,8 @@ import { loadPolicy } from "../security/policy.js";
 import type { SnClient } from "../sn/client.js";
 import type { HttpConfig } from "./config.js";
 import { createHttpServer, type HttpServerDeps } from "./server.js";
-import { generateToken, parseTokens } from "./tokens.js";
+import type { Scope } from "./scopes.js";
+import { generateToken, parseTokens, type TokenEntry } from "./tokens.js";
 
 // Test clients talk to 127.0.0.1 directly, never through the sandbox proxy.
 process.env.NO_PROXY = "127.0.0.1,localhost";
@@ -205,5 +208,207 @@ describe("Host / Origin validation", () => {
     const s = await start();
     const res = await send(s, { path: "/healthz", headers: { Host: "10.0.0.7:8080" } });
     expect(res.status).toBe(200);
+  });
+});
+
+const NOTE_UUID = "0b7c6a8e-1d2f-4c3b-9a8e-7f6d5c4b3a21";
+
+/** Mints one token per scope set and returns the tokens-file entries. */
+function mint(scopeSets: Record<string, Scope[]>): {
+  tokens: TokenEntry[];
+  bearer: Record<string, string>;
+} {
+  const bearer: Record<string, string> = {};
+  const raw = Object.entries(scopeSets).map(([id, scopes]) => {
+    const t = generateToken();
+    bearer[id] = t.token;
+    return { id, sha256: t.sha256, scopes };
+  });
+  return { tokens: parseTokens(raw), bearer };
+}
+
+function fakeSn(): SnClient {
+  return {
+    getNote: vi.fn().mockResolvedValue({
+      uuid: NOTE_UUID,
+      title: "t",
+      text: "body",
+      protected: false,
+      locked: false,
+    }),
+    listNotes: vi.fn().mockResolvedValue([]),
+    createNote: vi.fn().mockResolvedValue(NOTE_UUID),
+    deleteNote: vi.fn().mockResolvedValue(undefined),
+    sync: vi.fn().mockResolvedValue({ notes: 0, tags: 0 }),
+  } as unknown as SnClient;
+}
+
+async function connectMcp(s: Started, token: string): Promise<Client> {
+  const transport = new StreamableHTTPClientTransport(new URL(`${s.url}/mcp`), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await client.connect(transport);
+  return client;
+}
+
+describe("authentication", () => {
+  const { tokens, bearer } = mint({ reader: ["notes:read"] });
+  const initBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "raw", version: "0" },
+    },
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["malformed", "Token abc"],
+    ["short", "Bearer abc"],
+    ["wrong", `Bearer ${generateToken().token}`],
+  ])("rejects a %s token with 401 + WWW-Authenticate", async (_label, auth) => {
+    const s = await start({ tokens });
+    const res = await send(s, {
+      method: "POST",
+      path: "/mcp",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Host: `127.0.0.1:${s.port}`,
+        ...(auth ? { Authorization: auth } : {}),
+      },
+      body: initBody,
+    });
+    expect(res.status).toBe(401);
+    expect(res.headers["www-authenticate"]).toBe("Bearer");
+  });
+
+  it("serves MCP to a valid token over Streamable HTTP", async () => {
+    const sn = fakeSn();
+    const s = await start({ tokens, getClient: () => sn });
+    const client = await connectMcp(s, bearer.reader as string);
+    const res = await client.callTool({
+      name: "notes_get",
+      arguments: { uuid: NOTE_UUID },
+    });
+    await client.close();
+    expect(res.isError).toBeFalsy();
+    expect(JSON.stringify(res.content)).toContain(NOTE_UUID);
+    expect(sn.getNote).toHaveBeenCalledWith(NOTE_UUID);
+  });
+});
+
+describe("tool authorisation per scope", () => {
+  const SCOPE_SETS: Record<string, Scope[]> = {
+    notesRead: ["notes:read"],
+    notesWrite: ["notes:write"],
+    notesDelete: ["notes:delete"],
+    notesPurge: ["notes:purge"],
+    tagsRead: ["tags:read"],
+    tagsWrite: ["tags:write"],
+    tagsDelete: ["tags:delete"],
+    syncOnly: ["sync"],
+    trashAndPurge: ["notes:delete", "notes:purge"],
+  };
+  const { tokens, bearer } = mint(SCOPE_SETS);
+
+  async function list(id: string, env: Record<string, string> = {}) {
+    const s = await start({ tokens, policy: loadPolicy(env), getClient: fakeSn });
+    const client = await connectMcp(s, bearer[id] as string);
+    const { tools } = await client.listTools();
+    await client.close();
+    return tools.map((t) => t.name).sort();
+  }
+
+  it.each([
+    ["notesRead", ["notes_get", "notes_list", "notes_search", "notes_stats"]],
+    ["notesWrite", ["notes_create", "notes_create_many", "notes_update"]],
+    ["notesDelete", ["notes_delete"]],
+    ["tagsRead", ["tags_get", "tags_list"]],
+    ["tagsWrite", ["tags_attach", "tags_create", "tags_detach", "tags_update"]],
+    ["tagsDelete", ["tags_delete"]],
+    ["syncOnly", ["sync"]],
+  ])("%s token lists exactly its tools", async (id, expected) => {
+    expect(await list(id)).toEqual(expected);
+  });
+
+  async function rawStatus(id: string, env: Record<string, string>) {
+    const s = await start({ tokens, policy: loadPolicy(env), getClient: fakeSn });
+    const res = await send(s, {
+      method: "POST",
+      path: "/mcp",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Host: `127.0.0.1:${s.port}`,
+        Authorization: `Bearer ${bearer[id]}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    return { status: res.status, body: res.body };
+  }
+
+  it("notes:purge exposes notes_delete only when SN_ALLOW_PERMANENT_DELETE=true", async () => {
+    const denied = await rawStatus("notesPurge", {});
+    expect(denied.status).toBe(403);
+    expect(denied.body).toMatch(/no tools/);
+    expect(await list("notesPurge", { SN_ALLOW_PERMANENT_DELETE: "true" })).toEqual([
+      "notes_delete",
+    ]);
+  });
+
+  it("SN_READ_ONLY caps a write token", async () => {
+    expect((await rawStatus("notesWrite", { SN_READ_ONLY: "true" })).status).toBe(403);
+  });
+
+  it("denies tools/call for a tool outside the token's scopes", async () => {
+    const sn = fakeSn();
+    const s = await start({ tokens, getClient: () => sn });
+    const client = await connectMcp(s, bearer.notesRead as string);
+    const res = await client.callTool({
+      name: "notes_create",
+      arguments: { title: "t", text: "x" },
+    });
+    await client.close();
+    expect(res.isError).toBe(true);
+    expect(sn.createNote).not.toHaveBeenCalled();
+  });
+
+  async function deleteAs(id: string, env: Record<string, string>) {
+    const sn = fakeSn();
+    const s = await start({ tokens, policy: loadPolicy(env), getClient: () => sn });
+    const client = await connectMcp(s, bearer[id] as string);
+    const res = await client.callTool({
+      name: "notes_delete",
+      arguments: { uuid: NOTE_UUID, permanent: true },
+    });
+    await client.close();
+    return { res, sn };
+  }
+
+  it("notes_delete permanent:true needs notes:purge", async () => {
+    const { res, sn } = await deleteAs("notesDelete", {
+      SN_ALLOW_PERMANENT_DELETE: "true",
+    });
+    expect(res.isError).toBe(true);
+    expect(sn.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_delete permanent:true needs SN_ALLOW_PERMANENT_DELETE even with notes:purge", async () => {
+    const { res, sn } = await deleteAs("trashAndPurge", {});
+    expect(res.isError).toBe(true);
+    expect(sn.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_delete permanent:true succeeds with notes:purge and SN_ALLOW_PERMANENT_DELETE", async () => {
+    const { res, sn } = await deleteAs("trashAndPurge", {
+      SN_ALLOW_PERMANENT_DELETE: "true",
+    });
+    expect(res.isError).toBeFalsy();
+    expect(sn.deleteNote).toHaveBeenCalledWith(NOTE_UUID, true);
   });
 });
