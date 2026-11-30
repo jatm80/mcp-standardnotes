@@ -77,3 +77,44 @@ describe("buildMcpServer identity", () => {
     await client.close();
   });
 });
+
+describe("buildMcpServer input schemas", () => {
+  async function connected() {
+    const server = buildMcpServer({} as SnClient, loadPolicy({}));
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await client.connect(clientT);
+    return client;
+  }
+
+  // Refined schemas (updateInput/tagsUpdateInput) must still advertise their
+  // properties; an empty JSON schema would let clients send anything.
+  it("advertises the properties of refined update schemas", async () => {
+    const client = await connected();
+    const { tools } = await client.listTools();
+    await client.close();
+    const props = (name: string) =>
+      Object.keys(
+        (tools.find((t) => t.name === name)?.inputSchema.properties ??
+          {}) as Record<string, unknown>,
+      ).sort();
+    expect(props("notes_update")).toEqual(
+      ["noteType", "tags", "text", "title", "uuid"],
+    );
+    expect(props("tags_update")).toEqual(["parent", "title", "uuid"]);
+    expect(
+      tools.find((t) => t.name === "notes_get")?.inputSchema.required,
+    ).toEqual(["uuid"]);
+  });
+
+  it("rejects a malformed uuid before reaching the client", async () => {
+    const client = await connected();
+    const res = await client.callTool({
+      name: "notes_get",
+      arguments: { uuid: "not-a-uuid" },
+    });
+    await client.close();
+    expect(res.isError).toBe(true);
+  });
+});

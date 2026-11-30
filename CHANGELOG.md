@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Protected notes: `notes_search` no longer matches them, which closes a content oracle. `notes_stats` excludes them from largest/oldest/newest and size/type aggregates and reports only `notes.protected`. `tags_attach`/`tags_detach` refuse protected or edit-locked notes. New `SN_HIDE_PROTECTED=true` hides them from listings entirely.
 - New `SN_READ_ONLY=true` exposes only the read tools, and write handlers also refuse. New `SN_ALLOW_TAG_DELETE` (default `true`) can disable `tags_delete`.
 - `notes_update.text` now enforces the 10 MB limit in UTF-8 bytes. Sync-conflict errors no longer embed the server's encrypted item.
-- Supply chain: removed the upstream npm/MCP Registry publish workflow and `server.json`. GitHub Actions are pinned to commit SHAs with read-only default token permissions. Added CodeQL, dependency review, zizmor and gitleaks workflows. Upgraded `@modelcontextprotocol/sdk` (1.32.2), `undici` (7.30.2) and transitive dependencies to clear `npm audit` HIGH/CRITICAL findings, except `zod` 3.x (GHSA-mrhx-c7xc-m3w5, which is fixed only in zod 4).
+- Supply chain: removed the upstream npm/MCP Registry publish workflow and `server.json`. GitHub Actions are pinned to commit SHAs with read-only default token permissions. Added CodeQL, dependency review, zizmor and gitleaks workflows. Upgraded `@modelcontextprotocol/sdk` (1.32.2), `undici` (7.30.2) and transitive dependencies to clear `npm audit` HIGH/CRITICAL findings.
+- Migrated `zod` 3 → 4 (4.6.7) to fix GHSA-mrhx-c7xc-m3w5 (memory exhaustion validating oversized constrained collections). Tool input schemas and limits are unchanged. zod 4's `.uuid()` is stricter and only accepts RFC 9562 variant UUIDs; Standard Notes generates v4 UUIDs, which comply.
 
 ### Changed
 

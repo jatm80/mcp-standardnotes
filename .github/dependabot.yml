@@ -22,10 +22,6 @@ updates:
       # api.standardnotes.com behind Cloudflare.
       - dependency-name: "undici"
         update-types: ["version-update:semver-major"]
-      # Zod 4 is a full-codebase migration with breaking API changes across
-      # every tool schema. Not chore-tier — handle via a dedicated issue.
-      - dependency-name: "zod"
-        update-types: ["version-update:semver-major"]
     groups:
       dev-deps:
         dependency-type: development
