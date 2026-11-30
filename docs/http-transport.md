@@ -133,6 +133,61 @@ Each `/mcp` request writes one redacted line to stderr:
 
 Tool arguments, results, note content and tokens are never logged.
 
+## Behind an Ingress
+
+The server works behind any Ingress controller. Nothing in it is tied to one
+controller. Traefik is used as the example below, but the same points apply to
+ingress-nginx, HAProxy and others.
+
+- **TLS terminates at the Ingress.** Keep the Service `ClusterIP` and never
+  expose the pod port directly.
+- **`Host` header.** Add the Ingress hostname to `MCP_ALLOWED_HOSTS`, e.g.
+  `MCP_ALLOWED_HOSTS=notes.internal.example`. Traefik forwards the original
+  `Host` by default. If your controller rewrites it, list the rewritten value
+  instead.
+- **Body size.** Allow at least `MCP_HTTP_MAX_BODY_BYTES` (12 MiB by default).
+  Traefik sets no request-body limit by default. ingress-nginx needs
+  `nginx.ingress.kubernetes.io/proxy-body-size: "12m"`.
+- **Responses are plain JSON**, not SSE streams, so proxy buffering needs no
+  special settings.
+- **Client IPs are not trusted.** Rate limits are per token, so
+  `X-Forwarded-For` is never read and no trusted-proxy setting is needed.
+- **Exposure is your choice.** For a private Ingress, use an internal ingress
+  class or entrypoint, or a LAN/VPN-only load balancer. Bearer tokens are still
+  required either way.
+
+A minimal Traefik example (standard `networking.k8s.io/v1` Ingress):
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp-standardnotes
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik   # or your own, e.g. a private/internal class
+  tls:
+    - hosts: [notes.internal.example]
+      secretName: mcp-standardnotes-tls
+  rules:
+    - host: notes.internal.example
+      http:
+        paths:
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service:
+                name: mcp-standardnotes
+                port:
+                  number: 8080
+```
+
+Only `/mcp` is routed. `/healthz` and `/readyz` are for kubelet probes and stay
+inside the cluster. The Helm chart (PR 3 in `Plan.md`) will generate this
+Ingress from values.
+
 ## Client setup
 
 Replace `https://notes.example.com/mcp` with your endpoint and `<token>` with
