@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SnClient } from "../sn/client.js";
 import type { Note, NoteSummary } from "../sn/types.js";
+import { loadPolicy } from "../security/policy.js";
 import { registerNoteHandlers } from "./notes.js";
 
 function summary(over: Partial<NoteSummary> = {}): NoteSummary {
@@ -242,6 +243,26 @@ describe("protected/locked enforcement", () => {
       preview: "flour, eggs",
       locked: true,
     });
+  });
+
+  it("notes_list drops protected notes entirely with SN_HIDE_PROTECTED=true", async () => {
+    const c = fakeClient();
+    (c.listNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      summary({ uuid, title: "Secret", protected: true }),
+      summary({ uuid: "22222222-2222-4222-8222-222222222222", title: "Recipe" }),
+    ]);
+    const h = registerNoteHandlers(c, loadPolicy({ SN_HIDE_PROTECTED: "true" }));
+    const result = (await h.notes_list({})) as NoteSummary[];
+    expect(result.map((n) => n.title)).toEqual(["Recipe"]);
+  });
+
+  it("notes_search drops protected hits entirely with SN_HIDE_PROTECTED=true", async () => {
+    const c = fakeClient();
+    (c.searchNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      summary({ uuid, title: "Secret", protected: true }),
+    ]);
+    const h = registerNoteHandlers(c, loadPolicy({ SN_HIDE_PROTECTED: "true" }));
+    expect(await h.notes_search({ query: "x" })).toEqual([]);
   });
 
   it("notes_search masks protected matches the same way notes_list does", async () => {

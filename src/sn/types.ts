@@ -62,7 +62,10 @@ export interface Tag {
 }
 
 export interface VaultStats {
-  notes: { total: number; active: number; trashed: number };
+  // `protected` counts notes carrying SN's protected flag. They are excluded
+  // from every other aggregate below (bytes, byNoteType, largest/oldest/
+  // newest) so their metadata never reaches the LLM.
+  notes: { total: number; active: number; trashed: number; protected: number };
   tags: number;
   byNoteType: Record<string, number>;
   totalTextBytes: number;

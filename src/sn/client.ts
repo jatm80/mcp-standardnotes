@@ -722,6 +722,9 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const notes = [...state.notesCache.values()];
       const active = notes.filter((n) => !n.trashed);
+      // Protected notes are only counted: their title, size and type could
+      // otherwise leak through largest/oldest/newest and the aggregates.
+      const visible = active.filter((n) => !n.protected);
       const byNoteType: Record<string, number> = {};
       let totalTextBytes = 0;
       let largest: VaultStats["largest"] = null;
@@ -729,7 +732,7 @@ function buildClient(state: ClientState): SnClient {
       let oldest: VaultStats["oldest"] = null;
       let newestTs = -Infinity;
       let newest: VaultStats["newest"] = null;
-      for (const n of active) {
+      for (const n of visible) {
         byNoteType[n.noteType] = (byNoteType[n.noteType] ?? 0) + 1;
         const bytes = Buffer.byteLength(n.text, "utf8");
         totalTextBytes += bytes;
@@ -750,12 +753,15 @@ function buildClient(state: ClientState): SnClient {
           total: notes.length,
           active: active.length,
           trashed: notes.length - active.length,
+          protected: notes.filter((n) => n.protected).length,
         },
         tags: state.tagsCache.size,
         byNoteType,
         totalTextBytes,
         averageTextBytes:
-          active.length === 0 ? 0 : Math.round(totalTextBytes / active.length),
+          visible.length === 0
+            ? 0
+            : Math.round(totalTextBytes / visible.length),
         largest,
         oldest,
         newest,
@@ -773,7 +779,9 @@ function buildClient(state: ClientState): SnClient {
       const q = query.toLowerCase();
       const hits: DecryptedNote[] = [];
       for (const n of state.notesCache.values()) {
-        if (n.trashed) continue;
+        // Matching on a protected note's body, even with the hit masked,
+        // would let repeated queries reveal its content.
+        if (n.trashed || n.protected) continue;
         if (n.title.toLowerCase().includes(q) || n.text.toLowerCase().includes(q)) {
           hits.push(n);
           if (hits.length >= limit * 4) break;

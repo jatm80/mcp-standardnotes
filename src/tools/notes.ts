@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { loadPolicy, type Policy } from "../security/policy.js";
 import type { SnClient } from "../sn/client.js";
 import { NOTE_TYPES, type Note, type NoteSummary } from "../sn/types.js";
 
@@ -94,7 +95,7 @@ function refuseRead(note: Note | NoteSummary, op: string): never {
   );
 }
 
-function refuseWrite(note: Note | NoteSummary, op: string): never {
+export function refuseWrite(note: Note | NoteSummary, op: string): never {
   const reason = note.protected ? "protected" : "edit-locked";
   throw new Error(
     `Note ${note.uuid} is ${reason} — cannot ${op} via MCP. ` +
@@ -102,17 +103,25 @@ function refuseWrite(note: Note | NoteSummary, op: string): never {
   );
 }
 
-export function registerNoteHandlers(client: SnClient) {
+export function registerNoteHandlers(
+  client: SnClient,
+  policy: Policy = loadPolicy({}),
+) {
+  // SN_HIDE_PROTECTED drops protected notes from listings; otherwise they
+  // appear masked (default, keeps the note count honest for the user).
+  const present = <T extends NoteSummary>(notes: T[]): T[] =>
+    policy.hideProtected
+      ? notes.filter((n) => !n.protected)
+      : notes.map(maskProtected);
+
   return {
     notes_list: async (raw: unknown) => {
       const args = listInput.parse(raw);
-      const notes = await client.listNotes(args);
-      return notes.map(maskProtected);
+      return present(await client.listNotes(args));
     },
     notes_search: async (raw: unknown) => {
       const { query, limit } = searchInput.parse(raw);
-      const hits = await client.searchNotes(query, limit);
-      return hits.map(maskProtected);
+      return present(await client.searchNotes(query, limit));
     },
     notes_get: async (raw: unknown) => {
       const { uuid } = getInput.parse(raw);

@@ -134,3 +134,46 @@ describe("tag tool input validation", () => {
     ).rejects.toThrow(/at least one of title or parent/);
   });
 });
+
+describe("tag linking respects note protection", () => {
+  const NOTE = "11111111-1111-4111-8111-111111111111";
+  const TAG = "22222222-2222-4222-8222-222222222222";
+
+  function noteWith(flags: { protected?: boolean; locked?: boolean }) {
+    return {
+      uuid: NOTE,
+      title: "t",
+      text: "b",
+      createdAt: "",
+      updatedAt: "",
+      trashed: false,
+      protected: flags.protected ?? false,
+      locked: flags.locked ?? false,
+      tags: [],
+      noteType: "plain-text" as const,
+    };
+  }
+
+  it.each([
+    ["tags_attach", "attachTag", { protected: true }, /protected/],
+    ["tags_attach", "attachTag", { locked: true }, /edit-locked/],
+    ["tags_detach", "detachTag", { protected: true }, /protected/],
+    ["tags_detach", "detachTag", { locked: true }, /edit-locked/],
+  ] as const)("%s (%s) refuses a note flagged %j", async (tool, method, flags, err) => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(noteWith(flags));
+    const h = registerTagHandlers(c);
+
+    await expect(h[tool]({ noteUuid: NOTE, tagUuid: TAG })).rejects.toThrow(err);
+    expect(c[method]).not.toHaveBeenCalled();
+  });
+
+  it("tags_attach still works on an ordinary note", async () => {
+    const c = fakeClient();
+    (c.getNote as ReturnType<typeof vi.fn>).mockResolvedValue(noteWith({}));
+    const h = registerTagHandlers(c);
+
+    await h.tags_attach({ noteUuid: NOTE, tagUuid: TAG });
+    expect(c.attachTag).toHaveBeenCalledWith(NOTE, TAG);
+  });
+});

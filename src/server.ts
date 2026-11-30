@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { logger } from "./security/logger.js";
+import { loadPolicy } from "./security/policy.js";
 import { createClientFromSession } from "./sn/client.js";
 import { resolveServerUrl } from "./sn/serverUrl.js";
 import {
@@ -35,10 +36,11 @@ function requiredEnv(name: string): string {
 
 export async function startServer(): Promise<void> {
   const serverUrl = resolveServerUrl();
+  const policy = loadPolicy();
   const email = requiredEnv("SN_EMAIL");
 
   const client = await createClientFromSession({ serverUrl, email });
-  const h = registerNoteHandlers(client);
+  const h = registerNoteHandlers(client, policy);
   const t = registerTagHandlers(client);
 
   const server = new McpServer({

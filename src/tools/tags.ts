@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { SnClient } from "../sn/client.js";
+import { refuseWrite } from "./notes.js";
 
 export const uuidSchema = z.string().uuid();
 
@@ -45,6 +46,13 @@ export const tagsDetachInput = tagsAttachInput;
 export const syncInput = z.object({});
 
 export function registerTagHandlers(client: SnClient) {
+  // Linking a tag rewrites the tag, not the note, but the user's protected /
+  // edit-lock flags still mean "do not touch this note via MCP".
+  const assertNoteLinkable = async (noteUuid: string, op: string) => {
+    const note = await client.getNote(noteUuid);
+    if (note && (note.protected || note.locked)) refuseWrite(note, op);
+  };
+
   return {
     tags_list: async (raw: unknown) => {
       tagsListInput.parse(raw ?? {});
@@ -76,12 +84,14 @@ export function registerTagHandlers(client: SnClient) {
     },
     tags_attach: async (raw: unknown) => {
       const { noteUuid, tagUuid } = tagsAttachInput.parse(raw);
+      await assertNoteLinkable(noteUuid, "attach a tag to it");
       await client.attachTag(noteUuid, tagUuid);
       await client.sync();
       return { ok: true };
     },
     tags_detach: async (raw: unknown) => {
       const { noteUuid, tagUuid } = tagsDetachInput.parse(raw);
+      await assertNoteLinkable(noteUuid, "detach a tag from it");
       await client.detachTag(noteUuid, tagUuid);
       await client.sync();
       return { ok: true };
