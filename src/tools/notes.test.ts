@@ -123,6 +123,17 @@ describe("tool input validation", () => {
     ).rejects.toThrow();
   });
 
+  it("notes_update rejects text over 10 MB in UTF-8 bytes even when under 10M chars", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    // "€" is 1 UTF-16 code unit but 3 UTF-8 bytes → ~12 MB.
+    const text = "€".repeat(4_000_000);
+    await expect(
+      h.notes_update({ uuid: "11111111-1111-4111-8111-111111111111", text }),
+    ).rejects.toThrow(/10MB/);
+    expect(c.updateNote).not.toHaveBeenCalled();
+  });
+
   it("notes_delete defaults permanent=false", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);

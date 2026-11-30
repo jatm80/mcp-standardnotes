@@ -38,14 +38,17 @@ export const getInput = z.object({ uuid: uuidSchema });
 
 const tagsArraySchema = z.array(uuidSchema).max(64);
 
+// `.max()` counts UTF-16 code units; the refine enforces the real UTF-8 size.
+const noteTextSchema = z
+  .string()
+  .max(MAX_TEXT_BYTES)
+  .refine((s) => Buffer.byteLength(s, "utf8") <= MAX_TEXT_BYTES, {
+    message: "text exceeds 10MB",
+  });
+
 export const createInput = z.object({
   title: z.string().max(500),
-  text: z
-    .string()
-    .max(MAX_TEXT_BYTES)
-    .refine((s) => Buffer.byteLength(s, "utf8") <= MAX_TEXT_BYTES, {
-      message: "text exceeds 10MB",
-    }),
+  text: noteTextSchema,
   noteType: noteTypeSchema.optional(),
   tags: tagsArraySchema.optional(),
 });
@@ -58,7 +61,7 @@ export const updateInput = z
   .object({
     uuid: uuidSchema,
     title: z.string().max(500).optional(),
-    text: z.string().max(MAX_TEXT_BYTES).optional(),
+    text: noteTextSchema.optional(),
     noteType: noteTypeSchema.optional(),
     tags: tagsArraySchema.optional(),
   })
