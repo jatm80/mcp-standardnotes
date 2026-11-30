@@ -30,7 +30,8 @@
     "mcp-standardnotes": "dist/index.js",
     "mcp-standardnotes-login": "dist/cli/login.js",
     "mcp-standardnotes-logout": "dist/cli/logout.js",
-    "mcp-standardnotes-install": "dist/cli/install.js"
+    "mcp-standardnotes-install": "dist/cli/install.js",
+    "mcp-standardnotes-token": "dist/cli/token.js"
   },
   "files": [
     "dist/",
@@ -48,6 +49,7 @@
     "login": "tsx src/cli/login.ts",
     "logout": "tsx src/cli/logout.ts",
     "dump-note": "tsx src/cli/dump-note.ts",
+    "token": "tsx src/cli/token.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
