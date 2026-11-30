@@ -109,7 +109,7 @@ Each PR has its own branch from up-to-date `main`, its own PR, CI green includin
    - delete `publish-mcp.yml`; repoint `package.json`/`SECURITY.md` URLs to the fork; keep `server.json` only if Q5 says so;
    - pin every action to a full commit SHA (with a `# vX.Y.Z` comment, kept current by Dependabot); add top-level `permissions: contents: read`;
    - add `codeql.yml` (JS/TS, `security-extended`), `dependency-review.yml` on PRs (fail on high), `zizmor` workflow lint, and gitleaks secret scan;
-   - upgrade `@modelcontextprotocol/sdk`, `undici` (stay on 7.x for Node 20), `zod` (stay on 3.x), and refresh overrides/dev deps until `npm audit --audit-level=high` is clean.
+   - upgrade `@modelcontextprotocol/sdk`, `undici` (stay on 7.x for Node 20), `zod` (migrated to 4.x after review: the zod 3 advisory GHSA-mrhx-c7xc-m3w5 has no 3.x fix), and refresh overrides/dev deps until `npm audit --audit-level=high` is clean.
 
 **Tests**: URL validator matrix; redirect is rejected (local 307 server, same as the probe); redaction table; protected-note handling for search/stats/tags; read-only tool registration; permanent-delete gate; the existing 111 tests stay green.
 
