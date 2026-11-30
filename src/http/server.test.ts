@@ -578,3 +578,114 @@ describe("request controls", () => {
     await vi.waitFor(async () => expect((await post(s)).status).toBe(200));
   });
 });
+
+describe("audit log", () => {
+  const { tokens, bearer } = mint({ writer: ["notes:write"], reader: ["notes:read"] });
+  const SECRET_BODY = "my diary: the vault combination is 31-41-59";
+
+  function captureStderr() {
+    const lines: string[] = [];
+    const spy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: string | Uint8Array) => {
+        lines.push(String(chunk));
+        return true;
+      });
+    return { lines, restore: () => spy.mockRestore() };
+  }
+
+  function auditRecords(lines: string[]) {
+    return lines
+      .filter((l) => l.startsWith("[info] mcp request "))
+      .map((l) => JSON.parse(l.slice("[info] mcp request ".length)) as Record<string, unknown>);
+  }
+
+  it("logs token id, method, tool, status, outcome and latency per request, never content", async () => {
+    const sn = fakeSn();
+    const s = await start({ tokens, getClient: () => sn });
+    const cap = captureStderr();
+    try {
+      const client = await connectMcp(s, bearer.writer as string);
+      await client.callTool({
+        name: "notes_create",
+        arguments: { title: "Diary", text: SECRET_BODY },
+      });
+      await client.close();
+    } finally {
+      cap.restore();
+    }
+    const all = cap.lines.join("");
+    expect(all).not.toContain(SECRET_BODY);
+    expect(all).not.toContain("Diary");
+    expect(all).not.toContain(bearer.writer);
+    const call = auditRecords(cap.lines).find((r) => r.method === "tools/call");
+    expect(call).toMatchObject({
+      tokenId: "writer",
+      method: "tools/call",
+      tool: "notes_create",
+      status: 200,
+      outcome: "ok",
+    });
+    expect(typeof call?.latencyMs).toBe("number");
+    expect(Object.keys(call ?? {}).sort()).toEqual(
+      ["latencyMs", "method", "outcome", "status", "tokenId", "tool"].sort(),
+    );
+  });
+
+  it("records a failing tool call as an error", async () => {
+    const sn = fakeSn();
+    vi.mocked(sn.getNote).mockRejectedValue(new Error("boom"));
+    const s = await start({ tokens, getClient: () => sn });
+    const cap = captureStderr();
+    try {
+      const client = await connectMcp(s, bearer.reader as string);
+      await client.callTool({ name: "notes_get", arguments: { uuid: NOTE_UUID } });
+      await client.close();
+    } finally {
+      cap.restore();
+    }
+    const call = auditRecords(cap.lines).find((r) => r.method === "tools/call");
+    expect(call).toMatchObject({ tool: "notes_get", status: 200, outcome: "error" });
+  });
+
+  it("does not record a tool call that never reached its handler as ok", async () => {
+    const s = await start({ tokens, getClient: fakeSn });
+    const cap = captureStderr();
+    try {
+      const client = await connectMcp(s, bearer.reader as string);
+      await client.callTool({ name: "notes_create", arguments: { title: "t", text: "x" } });
+      await client.callTool({ name: "notes_get", arguments: { uuid: "nope" } });
+      await client.close();
+    } finally {
+      cap.restore();
+    }
+    const calls = auditRecords(cap.lines).filter((r) => r.method === "tools/call");
+    expect(calls.map((r) => [r.tool, r.outcome])).toEqual([
+      ["notes_create", "error"],
+      ["notes_get", "error"],
+    ]);
+  });
+
+  it("logs rejected requests without a token id", async () => {
+    const s = await start({ tokens });
+    const cap = captureStderr();
+    try {
+      await send(s, {
+        method: "POST",
+        path: "/mcp",
+        headers: {
+          "Content-Type": "application/json",
+          Host: `127.0.0.1:${s.port}`,
+          Authorization: "Bearer nope",
+        },
+        body: "{}",
+      });
+    } finally {
+      cap.restore();
+    }
+    expect(auditRecords(cap.lines)).toEqual([
+      expect.objectContaining({ status: 401, outcome: "unauthorized" }),
+    ]);
+    expect(cap.lines.join("")).not.toContain("tokenId");
+  });
+});

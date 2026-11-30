@@ -96,6 +96,54 @@ function hostAllowed(
   return allowed.some((a) => a === h || (!/:\d+$/.test(a) && a === name));
 }
 
+/** One line per /mcp request. Only identifiers, never arguments or results. */
+interface AuditRecord {
+  tokenId?: string;
+  method?: string;
+  tool?: string;
+  outcome?: string;
+}
+
+const SAFE_NAME = /^[A-Za-z0-9_/.:-]{1,64}$/;
+
+/** Client-supplied names are logged only when they look like identifiers, so
+ * a request cannot smuggle arbitrary text into the audit log. */
+function safeName(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  return SAFE_NAME.test(v) ? v : "[invalid]";
+}
+
+function describeRpc(body: unknown, audit: AuditRecord): void {
+  if (Array.isArray(body)) {
+    audit.method = "batch";
+    return;
+  }
+  if (typeof body !== "object" || body === null) return;
+  const { method, params } = body as { method?: unknown; params?: unknown };
+  audit.method = safeName(method);
+  if (method === "tools/call" && typeof params === "object" && params !== null) {
+    audit.tool = safeName((params as { name?: unknown }).name);
+    // Overwritten by the handler wrapper; a call rejected before reaching it
+    // (unknown tool, invalid arguments) stays an error.
+    audit.outcome = "error";
+  }
+}
+
+function outcomeFor(status: number): string {
+  if (status < 400) return "ok";
+  const named: Record<number, string> = {
+    400: "bad_request",
+    401: "unauthorized",
+    403: "forbidden",
+    405: "method_not_allowed",
+    413: "too_large",
+    415: "unsupported_media_type",
+    429: "rate_limited",
+    503: "unavailable",
+  };
+  return named[status] ?? (status < 500 ? "rejected" : "error");
+}
+
 export function createHttpServer(deps: HttpServerDeps): Server {
   const { config } = deps;
   const limiter = new RateLimiter(config.rateLimitPerMin);
@@ -122,6 +170,34 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       sendJson(res, 404, { error: "not found" });
       return;
     }
+
+    const started = performance.now();
+    const audit: AuditRecord = {};
+    res.on("close", () => {
+      const record: Record<string, unknown> = {};
+      if (audit.tokenId) record.tokenId = audit.tokenId;
+      if (audit.method) record.method = audit.method;
+      if (audit.tool) record.tool = audit.tool;
+      record.status = res.statusCode;
+      record.outcome =
+        res.statusCode < 400 && audit.outcome ? audit.outcome : outcomeFor(res.statusCode);
+      record.latencyMs = Math.round(performance.now() - started);
+      logger.info("mcp request", record);
+    });
+    handleMcp(req, res, audit).catch((e: unknown) => {
+      logger.error("MCP request failed", {
+        message: e instanceof Error ? e.message : String(e),
+      });
+      if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
+      else res.destroy();
+    });
+  });
+
+  async function handleMcp(
+    req: IncomingMessage,
+    res: ServerResponse,
+    audit: AuditRecord,
+  ): Promise<void> {
     if (req.method !== "POST") {
       // Stateless mode: no SSE stream (GET) and no session to end (DELETE).
       sendJson(res, 405, { error: "method not allowed" }, { Allow: "POST" });
@@ -145,14 +221,8 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       sendJson(res, 401, { error: "unauthorized" }, { "WWW-Authenticate": "Bearer" });
       return;
     }
-    void handleMcp(req, res, entry);
-  });
+    audit.tokenId = entry.id;
 
-  async function handleMcp(
-    req: IncomingMessage,
-    res: ServerResponse,
-    entry: TokenEntry,
-  ): Promise<void> {
     if (inFlight >= config.maxConcurrent) {
       sendJson(res, 503, { error: "server busy" }, { "Retry-After": "1" });
       return;
@@ -201,10 +271,16 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       });
       return;
     }
+    describeRpc(body, audit);
 
     // Stateless: a fresh McpServer + transport per request, sharing the one
     // SnClient. The server only knows the tools this token may use.
-    const mcp = buildMcpServer(client, deps.policy, { allowed });
+    const mcp = buildMcpServer(client, deps.policy, {
+      allowed,
+      onOutcome: (_tool, outcome) => {
+        audit.outcome = outcome;
+      },
+    });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -213,15 +289,8 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       void transport.close();
       void mcp.close();
     });
-    try {
-      await mcp.connect(transport);
-      await transport.handleRequest(req, res, body);
-    } catch (e) {
-      logger.error("MCP request failed", {
-        message: e instanceof Error ? e.message : String(e),
-      });
-      if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
-    }
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res, body);
   }
 
   return server;

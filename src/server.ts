@@ -45,6 +45,8 @@ function requiredEnv(name: string): string {
 export interface ToolAccess {
   /** Tool names the caller may use: token scopes ∩ policy (http/scopes.ts). */
   allowed: ReadonlySet<string>;
+  /** Reports how each tool call ended, for the audit log. */
+  onOutcome?: (tool: string, outcome: "ok" | "error" | "denied") => void;
 }
 
 /**
@@ -78,13 +80,21 @@ function guarded<A, R>(
   return async (args: A) => {
     const needed = permissionFor(name, args);
     if (!access.allowed.has(needed)) {
+      access.onOutcome?.(name, "denied");
       throw new Error(
         needed === PERMANENT_DELETE
           ? "Permanent deletion is not authorised for this caller (requires the notes:purge scope)."
           : `${name} is not authorised for this caller.`,
       );
     }
-    return handler(args);
+    try {
+      const result = await handler(args);
+      access.onOutcome?.(name, "ok");
+      return result;
+    } catch (e) {
+      access.onOutcome?.(name, "error");
+      throw e;
+    }
   };
 }
 
