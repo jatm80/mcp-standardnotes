@@ -236,8 +236,34 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       sendJson(res, 503, { error: "server busy" }, { "Retry-After": "1" });
       return;
     }
+    // The slot is freed only once the response has closed AND no tool work is
+    // still running: tool handlers are not cancellable, so a client
+    // disconnect must not let a second request overlap a running sync or
+    // token refresh on the shared SnClient.
     inFlight++;
-    res.on("close", () => inFlight--);
+    let closed = false;
+    let released = false;
+    let running = 0;
+    const maybeRelease = (): void => {
+      if (!released && closed && running === 0) {
+        released = true;
+        inFlight--;
+      }
+    };
+    res.on("close", () => {
+      closed = true;
+      maybeRelease();
+    });
+    const run = async <R>(work: () => Promise<R>): Promise<R> => {
+      if (released) throw new Error("request closed before the tool started");
+      running++;
+      try {
+        return await work();
+      } finally {
+        running--;
+        maybeRelease();
+      }
+    };
     const wait = limiter.take(entry.id);
     if (wait > 0) {
       sendJson(res, 429, { error: "rate limited" }, { "Retry-After": String(wait) });
@@ -281,6 +307,17 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       return;
     }
     describeRpc(body, audit);
+    if (Array.isArray(body)) {
+      // The SDK dispatches batch entries concurrently under this request's
+      // single concurrency slot, and the audit log could not name each tool.
+      // Batching is also gone from current MCP protocol revisions.
+      sendJson(res, 400, {
+        jsonrpc: "2.0",
+        error: { code: -32600, message: "Batch requests are not supported" },
+        id: null,
+      });
+      return;
+    }
 
     // Stateless: a fresh McpServer + transport per request, sharing the one
     // SnClient. The server only knows the tools this token may use.
@@ -289,6 +326,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       onOutcome: (_tool, outcome) => {
         audit.outcome = outcome;
       },
+      run,
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

@@ -50,6 +50,12 @@ export interface ToolAccess {
   allowed: ReadonlySet<string>;
   /** Reports how each tool call ended, for the audit log. */
   onOutcome?: (tool: string, outcome: "ok" | "error" | "denied") => void;
+  /**
+   * Runs each authorised tool call. HTTP mode uses it to hold the request's
+   * concurrency slot until the work settles, even if the client disconnects
+   * first; it may refuse to start work for a request that is already gone.
+   */
+  run?: <R>(work: () => Promise<R>) => Promise<R>;
 }
 
 /**
@@ -91,7 +97,9 @@ function guarded<A, R>(
       );
     }
     try {
-      const result = await handler(args);
+      const result = access.run
+        ? await access.run(() => handler(args))
+        : await handler(args);
       access.onOutcome?.(name, "ok");
       return result;
     } catch (e) {

@@ -111,6 +111,7 @@ policy gets `403`.
 
 | Status | When |
 |---|---|
+| `400` | Malformed JSON (JSON-RPC `-32700`), or a JSON-RPC **batch** (array body, JSON-RPC `-32600`). Send one request per POST. |
 | `401` + `WWW-Authenticate: Bearer` | Missing, malformed, too short (< 43 chars) or unknown bearer token. |
 | `403` | `Host` or `Origin` not allowlisted, or the token has no usable tool. |
 | `405` + `Allow: POST` | `GET`/`DELETE`/other methods on `/mcp`. |
@@ -118,6 +119,11 @@ policy gets `403`.
 | `415` | `Content-Type` is not `application/json`. |
 | `429` + `Retry-After` | Token over `MCP_RATE_LIMIT_PER_MIN`. |
 | `503` + `Retry-After` | Initial sync still running, or `MCP_HTTP_MAX_CONCURRENT` reached. |
+
+A request holds its `MCP_HTTP_MAX_CONCURRENT` slot until its tool call has
+finished, even if the client disconnects first. Tool calls are not cancellable,
+so freeing the slot early would let a second request overlap a running sync or
+token refresh.
 
 Every response carries `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`. Header, request and keep-alive timeouts are

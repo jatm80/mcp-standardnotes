@@ -581,6 +581,69 @@ describe("request controls", () => {
     // The slot is freed once the first request completes.
     await vi.waitFor(async () => expect((await post(s)).status).toBe(200));
   });
+
+  it("keeps the concurrency slot until the tool settles when the client disconnects", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const sn = fakeSn();
+    vi.mocked(sn.getNote).mockImplementation(async () => {
+      await gate;
+      return undefined;
+    });
+    const s = await start({
+      tokens,
+      getClient: () => sn,
+      config: { maxConcurrent: 1 } as HttpConfig,
+    });
+    const aborted = httpRequest({
+      host: "127.0.0.1",
+      port: s.port,
+      method: "POST",
+      path: "/mcp",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Host: `127.0.0.1:${s.port}`,
+        Authorization: `Bearer ${bearer.reader}`,
+      },
+    });
+    aborted.on("error", () => {});
+    aborted.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "notes_get", arguments: { uuid: NOTE_UUID } },
+      }),
+    );
+    await vi.waitFor(() => expect(sn.getNote).toHaveBeenCalled());
+    aborted.destroy();
+    // Give the server time to observe the closed socket.
+    await new Promise((r) => setTimeout(r, 50));
+    // The Standard Notes call is still running: the slot must stay taken.
+    expect((await post(s)).status).toBe(503);
+    release();
+    await vi.waitFor(async () => expect((await post(s)).status).toBe(200));
+  });
+
+  it("rejects JSON-RPC batches with 400 before any tool runs", async () => {
+    const sn = fakeSn();
+    const s = await start({ tokens, getClient: () => sn });
+    const call = (id: number) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: { name: "notes_get", arguments: { uuid: NOTE_UUID } },
+    });
+    const res = await post(s, { body: JSON.stringify([call(1), call(2)]) });
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body)).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600 },
+    });
+    expect(sn.getNote).not.toHaveBeenCalled();
+  });
 });
 
 describe("audit log", () => {
