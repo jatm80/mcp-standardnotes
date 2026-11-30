@@ -1,5 +1,6 @@
 import { loadSession } from "../sn/session.js";
 import * as http from "../sn/http.js";
+import { isSameServerUrl, resolveServerUrl } from "../sn/serverUrl.js";
 import {
   decryptString,
   type KeyParams004,
@@ -15,8 +16,15 @@ async function main(): Promise<void> {
   if (!needle)
     throw new Error("Usage: npm run dump-note -- <uuid-or-title-substring>");
 
+  const serverUrl = resolveServerUrl();
   const stored = await loadSession(email);
   if (!stored) throw new Error("No session in keychain; run `npm run login`");
+  if (!isSameServerUrl(stored.serverUrl, serverUrl)) {
+    throw new Error(
+      "Stored session belongs to a different server than SN_SERVER_URL; " +
+        "run `npm run login` again.",
+    );
+  }
 
   const rootKey: RootKey = {
     masterKey: await fromHex(stored.masterKeyHex),
@@ -30,7 +38,7 @@ async function main(): Promise<void> {
   while (true) {
     const res = await http.sync(
       {
-        serverUrl: stored.serverUrl,
+        serverUrl,
         authToken: stored.sessionPayload.access_token,
       },
       { syncToken, cursorToken, limit: 150 },

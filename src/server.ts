@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { logger } from "./security/logger.js";
 import { createClientFromSession } from "./sn/client.js";
+import { resolveServerUrl } from "./sn/serverUrl.js";
 import {
   createInput,
   createManyInput,
@@ -33,8 +34,7 @@ function requiredEnv(name: string): string {
 }
 
 export async function startServer(): Promise<void> {
-  const serverUrl =
-    process.env.SN_SERVER_URL ?? "https://api.standardnotes.com";
+  const serverUrl = resolveServerUrl();
   const email = requiredEnv("SN_EMAIL");
 
   const client = await createClientFromSession({ serverUrl, email });

@@ -17,6 +17,7 @@ import {
   type TagReference,
 } from "./protocol004.js";
 import { loadSession, saveSession, type StoredSession } from "./session.js";
+import { isSameServerUrl } from "./serverUrl.js";
 import { cacheTtlMs, ensureFresh } from "./cache.js";
 import {
   makeParentRef,
@@ -223,6 +224,14 @@ export async function createClientFromSession(
       "No session found. Run `npm run login` to authenticate first.",
     );
   }
+  // The session blob must not be able to redirect us (and the bearer token)
+  // to a server other than the one the operator configured.
+  if (!isSameServerUrl(stored.serverUrl, config.serverUrl)) {
+    throw new Error(
+      "Stored session belongs to a different server than SN_SERVER_URL; " +
+        "run `npm run login` again.",
+    );
+  }
   if (!stored.masterKeyHex || !/^[0-9a-f]{64}$/i.test(stored.masterKeyHex)) {
     throw new Error(
       "Stored session is missing a valid masterKey; run `npm run login` again.",
@@ -235,7 +244,7 @@ export async function createClientFromSession(
     keyParams,
   };
   const state: ClientState = {
-    serverUrl: stored.serverUrl,
+    serverUrl: config.serverUrl,
     email: stored.email,
     authToken: stored.sessionPayload.access_token,
     refreshToken: stored.sessionPayload.refresh_token,

@@ -77,6 +77,54 @@ describe("createClientFromSession bootstrap", () => {
   });
 });
 
+describe("createClientFromSession server URL binding", () => {
+  afterEach(() => {
+    syncMock.mockReset();
+    loadSessionMock.mockReset();
+  });
+
+  const stored = (serverUrl: string) => ({
+    serverUrl,
+    email: "a@b.co",
+    sessionPayload: { access_token: "tok", refresh_token: "ref" },
+    masterKeyHex: "00".repeat(32),
+    keyParams: { version: "004", identifier: "a@b.co", pw_nonce: "n" },
+    savedAt: new Date().toISOString(),
+  });
+
+  it("refuses to resume a session stored for a different server", async () => {
+    loadSessionMock.mockResolvedValue(stored("http://evil.example"));
+
+    await expect(
+      createClientFromSession({
+        serverUrl: "https://api.standardnotes.com",
+        email: "a@b.co",
+      }),
+    ).rejects.toThrow(/run `npm run login` again/);
+    expect(syncMock).not.toHaveBeenCalled();
+  });
+
+  it("treats a trailing slash / case difference in the stored URL as the same server", async () => {
+    loadSessionMock.mockResolvedValue(stored("https://API.standardnotes.com/"));
+    syncMock.mockResolvedValue({
+      retrieved_items: [],
+      saved_items: [],
+      conflicts: [],
+      sync_token: "t",
+    });
+
+    await expect(
+      createClientFromSession({
+        serverUrl: "https://api.standardnotes.com",
+        email: "a@b.co",
+      }),
+    ).rejects.toThrow(/No items_key decrypted/);
+    expect(syncMock.mock.calls[0]?.[0]).toMatchObject({
+      serverUrl: "https://api.standardnotes.com",
+    });
+  });
+});
+
 describe("createClientFromLogin MFA handling", () => {
   afterEach(() => {
     syncMock.mockReset();
