@@ -2,6 +2,7 @@
 import readline from "node:readline";
 import { logger } from "../security/logger.js";
 import { createClientFromLogin } from "../sn/client.js";
+import { resolveServerUrl } from "../sn/serverUrl.js";
 import { installDesktop, resolvePaths } from "./install.js";
 
 const CTRL_C = "";
@@ -70,8 +71,7 @@ function prompt(question: string, silent = false): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  const serverUrl =
-    process.env.SN_SERVER_URL ?? "https://api.standardnotes.com";
+  const serverUrl = resolveServerUrl();
   const envEmail = process.env.SN_EMAIL;
   const email = envEmail ?? (await prompt("Email: "));
   if (!email) throw new Error("email is required");

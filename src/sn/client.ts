@@ -17,6 +17,7 @@ import {
   type TagReference,
 } from "./protocol004.js";
 import { loadSession, saveSession, type StoredSession } from "./session.js";
+import { isSameServerUrl } from "./serverUrl.js";
 import { cacheTtlMs, ensureFresh } from "./cache.js";
 import {
   makeParentRef,
@@ -223,6 +224,14 @@ export async function createClientFromSession(
       "No session found. Run `npm run login` to authenticate first.",
     );
   }
+  // The session blob must not be able to redirect us (and the bearer token)
+  // to a server other than the one the operator configured.
+  if (!isSameServerUrl(stored.serverUrl, config.serverUrl)) {
+    throw new Error(
+      "Stored session belongs to a different server than SN_SERVER_URL; " +
+        "run `npm run login` again.",
+    );
+  }
   if (!stored.masterKeyHex || !/^[0-9a-f]{64}$/i.test(stored.masterKeyHex)) {
     throw new Error(
       "Stored session is missing a valid masterKey; run `npm run login` again.",
@@ -235,7 +244,7 @@ export async function createClientFromSession(
     keyParams,
   };
   const state: ClientState = {
-    serverUrl: stored.serverUrl,
+    serverUrl: config.serverUrl,
     email: stored.email,
     authToken: stored.sessionPayload.access_token,
     refreshToken: stored.sessionPayload.refresh_token,
@@ -415,6 +424,20 @@ async function fullSync(state: ClientState): Promise<void> {
       message: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+// Conflict objects carry the server's (encrypted) item and metadata. Only the
+// conflict type and item uuid are safe to put in an error that reaches the
+// LLM and the logs.
+function describeConflict(conflict: unknown): string {
+  const c = conflict as {
+    type?: unknown;
+    unsaved_item?: { uuid?: unknown };
+    server_item?: { uuid?: unknown };
+  };
+  const type = typeof c.type === "string" ? c.type : "unknown";
+  const uuid = c.unsaved_item?.uuid ?? c.server_item?.uuid;
+  return `type=${type}` + (typeof uuid === "string" ? `, uuid=${uuid}` : "");
 }
 
 function toSummary(n: DecryptedNote): NoteSummary {
@@ -607,7 +630,7 @@ function buildClient(state: ClientState): SnClient {
       );
       throw new Error(
         `Server did not save tag ${next.uuid}` +
-          (conflict ? ` (conflict: ${JSON.stringify(conflict)})` : ""),
+          (conflict ? ` (conflict: ${describeConflict(conflict)})` : ""),
       );
     }
     const stored: DecryptedTag = {
@@ -713,6 +736,9 @@ function buildClient(state: ClientState): SnClient {
       await ensureFresh(state, cacheTtlMs(), () => fullSync(state));
       const notes = [...state.notesCache.values()];
       const active = notes.filter((n) => !n.trashed);
+      // Protected notes are only counted: their title, size and type could
+      // otherwise leak through largest/oldest/newest and the aggregates.
+      const visible = active.filter((n) => !n.protected);
       const byNoteType: Record<string, number> = {};
       let totalTextBytes = 0;
       let largest: VaultStats["largest"] = null;
@@ -720,7 +746,7 @@ function buildClient(state: ClientState): SnClient {
       let oldest: VaultStats["oldest"] = null;
       let newestTs = -Infinity;
       let newest: VaultStats["newest"] = null;
-      for (const n of active) {
+      for (const n of visible) {
         byNoteType[n.noteType] = (byNoteType[n.noteType] ?? 0) + 1;
         const bytes = Buffer.byteLength(n.text, "utf8");
         totalTextBytes += bytes;
@@ -741,12 +767,15 @@ function buildClient(state: ClientState): SnClient {
           total: notes.length,
           active: active.length,
           trashed: notes.length - active.length,
+          protected: notes.filter((n) => n.protected).length,
         },
         tags: state.tagsCache.size,
         byNoteType,
         totalTextBytes,
         averageTextBytes:
-          active.length === 0 ? 0 : Math.round(totalTextBytes / active.length),
+          visible.length === 0
+            ? 0
+            : Math.round(totalTextBytes / visible.length),
         largest,
         oldest,
         newest,
@@ -764,7 +793,9 @@ function buildClient(state: ClientState): SnClient {
       const q = query.toLowerCase();
       const hits: DecryptedNote[] = [];
       for (const n of state.notesCache.values()) {
-        if (n.trashed) continue;
+        // Matching on a protected note's body, even with the hit masked,
+        // would let repeated queries reveal its content.
+        if (n.trashed || n.protected) continue;
         if (n.title.toLowerCase().includes(q) || n.text.toLowerCase().includes(q)) {
           hits.push(n);
           if (hits.length >= limit * 4) break;
@@ -819,7 +850,7 @@ function buildClient(state: ClientState): SnClient {
         );
         throw new Error(
           `Server did not save note ${uuid}` +
-            (conflict ? ` (conflict: ${JSON.stringify(conflict)})` : ""),
+            (conflict ? ` (conflict: ${describeConflict(conflict)})` : ""),
         );
       }
       state.notesCache.set(uuid, {

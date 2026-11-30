@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SnClient } from "../sn/client.js";
 import type { Note, NoteSummary } from "../sn/types.js";
+import { loadPolicy } from "../security/policy.js";
 import { registerNoteHandlers } from "./notes.js";
 
 function summary(over: Partial<NoteSummary> = {}): NoteSummary {
@@ -122,6 +123,17 @@ describe("tool input validation", () => {
     ).rejects.toThrow();
   });
 
+  it("notes_update rejects text over 10 MB in UTF-8 bytes even when under 10M chars", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    // "€" is 1 UTF-16 code unit but 3 UTF-8 bytes → ~12 MB.
+    const text = "€".repeat(4_000_000);
+    await expect(
+      h.notes_update({ uuid: "11111111-1111-4111-8111-111111111111", text }),
+    ).rejects.toThrow(/10MB/);
+    expect(c.updateNote).not.toHaveBeenCalled();
+  });
+
   it("notes_delete defaults permanent=false", async () => {
     const c = fakeClient();
     const h = registerNoteHandlers(c);
@@ -129,6 +141,29 @@ describe("tool input validation", () => {
     expect(c.deleteNote).toHaveBeenCalledWith(
       "11111111-1111-4111-8111-111111111111",
       false,
+    );
+  });
+
+  it("notes_delete refuses permanent:true unless SN_ALLOW_PERMANENT_DELETE=true", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c);
+    await expect(
+      h.notes_delete({ uuid: "11111111-1111-4111-8111-111111111111", permanent: true }),
+    ).rejects.toThrow(/SN_ALLOW_PERMANENT_DELETE/);
+    expect(c.getNote).not.toHaveBeenCalled();
+    expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("notes_delete purges when permanent:true and the operator opted in", async () => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(
+      c,
+      loadPolicy({ SN_ALLOW_PERMANENT_DELETE: "true" }),
+    );
+    await h.notes_delete({ uuid: "11111111-1111-4111-8111-111111111111", permanent: true });
+    expect(c.deleteNote).toHaveBeenCalledWith(
+      "11111111-1111-4111-8111-111111111111",
+      true,
     );
   });
 
@@ -244,6 +279,26 @@ describe("protected/locked enforcement", () => {
     });
   });
 
+  it("notes_list drops protected notes entirely with SN_HIDE_PROTECTED=true", async () => {
+    const c = fakeClient();
+    (c.listNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      summary({ uuid, title: "Secret", protected: true }),
+      summary({ uuid: "22222222-2222-4222-8222-222222222222", title: "Recipe" }),
+    ]);
+    const h = registerNoteHandlers(c, loadPolicy({ SN_HIDE_PROTECTED: "true" }));
+    const result = (await h.notes_list({})) as NoteSummary[];
+    expect(result.map((n) => n.title)).toEqual(["Recipe"]);
+  });
+
+  it("notes_search drops protected hits entirely with SN_HIDE_PROTECTED=true", async () => {
+    const c = fakeClient();
+    (c.searchNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      summary({ uuid, title: "Secret", protected: true }),
+    ]);
+    const h = registerNoteHandlers(c, loadPolicy({ SN_HIDE_PROTECTED: "true" }));
+    expect(await h.notes_search({ query: "x" })).toEqual([]);
+  });
+
   it("notes_search masks protected matches the same way notes_list does", async () => {
     const c = fakeClient();
     (c.searchNotes as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
@@ -316,5 +371,30 @@ describe("protected/locked enforcement", () => {
     const h = registerNoteHandlers(c);
     await expect(h.notes_delete({ uuid })).rejects.toThrow(/edit-locked/i);
     expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+});
+
+describe("read-only mode (SN_READ_ONLY) at handler level", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+  const readOnly = loadPolicy({ SN_READ_ONLY: "true" });
+
+  it.each([
+    ["notes_create", { title: "t", text: "b" }],
+    ["notes_create_many", { notes: [{ title: "t", text: "b" }] }],
+    ["notes_update", { uuid, text: "b" }],
+    ["notes_delete", { uuid }],
+  ] as const)("%s refuses to write", async (tool, args) => {
+    const c = fakeClient();
+    const h = registerNoteHandlers(c, readOnly);
+    await expect(h[tool](args)).rejects.toThrow(/read-only/);
+    expect(c.createNote).not.toHaveBeenCalled();
+    expect(c.createNotesBatch).not.toHaveBeenCalled();
+    expect(c.updateNote).not.toHaveBeenCalled();
+    expect(c.deleteNote).not.toHaveBeenCalled();
+  });
+
+  it("read tools still work", async () => {
+    const h = registerNoteHandlers(fakeClient(), readOnly);
+    await expect(h.notes_list({})).resolves.toEqual([]);
   });
 });

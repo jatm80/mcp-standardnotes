@@ -1,0 +1,2 @@
+# Dummy fixture string in a redaction unit test (upstream initial commit), not a secret.
+08f2babff0c964bce5ccb3c9f5bda15bdeac7376:src/security/redact.test.ts:generic-api-key:17

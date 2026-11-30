@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertWritable, loadPolicy, type Policy } from "../security/policy.js";
 import type { SnClient } from "../sn/client.js";
 import { NOTE_TYPES, type Note, type NoteSummary } from "../sn/types.js";
 
@@ -37,14 +38,17 @@ export const getInput = z.object({ uuid: uuidSchema });
 
 const tagsArraySchema = z.array(uuidSchema).max(64);
 
+// `.max()` counts UTF-16 code units; the refine enforces the real UTF-8 size.
+const noteTextSchema = z
+  .string()
+  .max(MAX_TEXT_BYTES)
+  .refine((s) => Buffer.byteLength(s, "utf8") <= MAX_TEXT_BYTES, {
+    message: "text exceeds 10MB",
+  });
+
 export const createInput = z.object({
   title: z.string().max(500),
-  text: z
-    .string()
-    .max(MAX_TEXT_BYTES)
-    .refine((s) => Buffer.byteLength(s, "utf8") <= MAX_TEXT_BYTES, {
-      message: "text exceeds 10MB",
-    }),
+  text: noteTextSchema,
   noteType: noteTypeSchema.optional(),
   tags: tagsArraySchema.optional(),
 });
@@ -57,7 +61,7 @@ export const updateInput = z
   .object({
     uuid: uuidSchema,
     title: z.string().max(500).optional(),
-    text: z.string().max(MAX_TEXT_BYTES).optional(),
+    text: noteTextSchema.optional(),
     noteType: noteTypeSchema.optional(),
     tags: tagsArraySchema.optional(),
   })
@@ -94,7 +98,7 @@ function refuseRead(note: Note | NoteSummary, op: string): never {
   );
 }
 
-function refuseWrite(note: Note | NoteSummary, op: string): never {
+export function refuseWrite(note: Note | NoteSummary, op: string): never {
   const reason = note.protected ? "protected" : "edit-locked";
   throw new Error(
     `Note ${note.uuid} is ${reason} — cannot ${op} via MCP. ` +
@@ -102,17 +106,25 @@ function refuseWrite(note: Note | NoteSummary, op: string): never {
   );
 }
 
-export function registerNoteHandlers(client: SnClient) {
+export function registerNoteHandlers(
+  client: SnClient,
+  policy: Policy = loadPolicy({}),
+) {
+  // SN_HIDE_PROTECTED drops protected notes from listings; otherwise they
+  // appear masked (default, keeps the note count honest for the user).
+  const present = <T extends NoteSummary>(notes: T[]): T[] =>
+    policy.hideProtected
+      ? notes.filter((n) => !n.protected)
+      : notes.map(maskProtected);
+
   return {
     notes_list: async (raw: unknown) => {
       const args = listInput.parse(raw);
-      const notes = await client.listNotes(args);
-      return notes.map(maskProtected);
+      return present(await client.listNotes(args));
     },
     notes_search: async (raw: unknown) => {
       const { query, limit } = searchInput.parse(raw);
-      const hits = await client.searchNotes(query, limit);
-      return hits.map(maskProtected);
+      return present(await client.searchNotes(query, limit));
     },
     notes_get: async (raw: unknown) => {
       const { uuid } = getInput.parse(raw);
@@ -122,18 +134,21 @@ export function registerNoteHandlers(client: SnClient) {
       return note;
     },
     notes_create: async (raw: unknown) => {
+      assertWritable(policy, "notes_create");
       const args = createInput.parse(raw);
       const uuid = await client.createNote(args);
       await client.sync();
       return { uuid };
     },
     notes_create_many: async (raw: unknown) => {
+      assertWritable(policy, "notes_create_many");
       const { notes } = createManyInput.parse(raw);
       const created = await client.createNotesBatch(notes);
       await client.sync();
       return { created };
     },
     notes_update: async (raw: unknown) => {
+      assertWritable(policy, "notes_update");
       const args = updateInput.parse(raw);
       const existing = await client.getNote(args.uuid);
       if (existing && (existing.protected || existing.locked)) {
@@ -144,7 +159,15 @@ export function registerNoteHandlers(client: SnClient) {
       return { ok: true };
     },
     notes_delete: async (raw: unknown) => {
+      assertWritable(policy, "notes_delete");
       const { uuid, permanent } = deleteInput.parse(raw);
+      if (permanent && !policy.allowPermanentDelete) {
+        throw new Error(
+          "Permanent deletion is disabled on this server. Omit `permanent` to " +
+            "move the note to the trash, or ask the operator to set " +
+            "SN_ALLOW_PERMANENT_DELETE=true.",
+        );
+      }
       const existing = await client.getNote(uuid);
       if (existing && (existing.protected || existing.locked)) {
         refuseWrite(existing, "delete");

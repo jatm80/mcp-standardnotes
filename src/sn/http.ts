@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { checkServerIdentity, type PeerCertificate } from "node:tls";
 import { Agent, fetch, type Dispatcher } from "undici";
 import { logger } from "../security/logger.js";
 import { redactString } from "../security/redact.js";
@@ -42,6 +43,40 @@ export interface HttpConfig {
   authToken?: string;
 }
 
+/**
+ * Builds a TLS identity check for SN_CERT_FINGERPRINT (one SHA-256 pin, or
+ * a comma-separated list so a certificate rotation can overlap). Node's own
+ * hostname verification runs first (a custom checkServerIdentity replaces it
+ * rather than adding to it), then the leaf certificate must match a pin.
+ */
+export function pinnedServerIdentity(
+  spec: string,
+): (host: string, cert: PeerCertificate) => Error | undefined {
+  const pins = spec
+    .split(",")
+    .map((p) => p.trim().replace(/:/g, "").toLowerCase())
+    .filter(Boolean);
+  if (pins.length === 0 || pins.some((p) => !/^[0-9a-f]{64}$/.test(p))) {
+    throw new Error(
+      "SN_CERT_FINGERPRINT must be one or more comma-separated SHA-256 " +
+        "fingerprints (64 hex chars each, colons optional)",
+    );
+  }
+  const allowed = new Set(pins);
+  return (host, cert) => {
+    const hostErr = checkServerIdentity(host, cert);
+    if (hostErr) return hostErr;
+    const got = (cert.fingerprint256 ?? "").replace(/:/g, "").toLowerCase();
+    if (!allowed.has(got)) {
+      return new Error(
+        `TLS cert pinning mismatch: server presented fingerprint ` +
+          `${got || "<missing>"}, which is not listed in SN_CERT_FINGERPRINT`,
+      );
+    }
+    return undefined;
+  };
+}
+
 let dispatcher: Dispatcher | undefined;
 let dispatcherInitialized = false;
 
@@ -58,26 +93,7 @@ function getDispatcher(): Dispatcher {
   const agentOpts: ConstructorParameters<typeof Agent>[0] = { allowH2: true };
 
   if (expected) {
-    const expectedNorm = expected.replace(/:/g, "").toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(expectedNorm)) {
-      throw new Error(
-        "SN_CERT_FINGERPRINT must be a SHA-256 fingerprint (64 hex chars, colons optional)",
-      );
-    }
-    agentOpts.connect = {
-      checkServerIdentity: (_host, cert) => {
-        const got = (cert.fingerprint256 ?? "")
-          .replace(/:/g, "")
-          .toLowerCase();
-        if (got !== expectedNorm) {
-          return new Error(
-            `TLS cert pinning mismatch: server presented fingerprint ` +
-              `${got || "<missing>"} but SN_CERT_FINGERPRINT expects ${expectedNorm}`,
-          );
-        }
-        return undefined;
-      },
-    };
+    agentOpts.connect = { checkServerIdentity: pinnedServerIdentity(expected) };
     logger.info("TLS cert pinning enabled via SN_CERT_FINGERPRINT");
   }
 
@@ -183,6 +199,11 @@ async function snFetch<T>(url: string, init: RequestInit): Promise<T> {
     ...init,
     headers,
     dispatcher: getDispatcher(),
+    // Never follow redirects: a 307/308 re-sends the POST body (the derived
+    // serverPassword on /v2/login, the bearer token on same-origin hops) to
+    // wherever Location points. "manual" hands us the 3xx so we can fail
+    // with a clear error instead of undici's opaque "fetch failed".
+    redirect: "manual" as const,
   };
   // Two-step cast via unknown: @types/node ≥26 makes DOM Headers extend
   // SpecIterableIterator (with .map/.filter/.take/.drop), while undici's own
@@ -195,6 +216,16 @@ async function snFetch<T>(url: string, init: RequestInit): Promise<T> {
     url,
     finalInit as unknown as Parameters<typeof fetch>[1],
   );
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel();
+    throw new SnApiError(
+      `Unexpected redirect (HTTP ${res.status}) from Standard Notes server — ` +
+        `refusing to follow. Check SN_SERVER_URL points at the API endpoint itself.`,
+      "unexpected-redirect",
+      res.status,
+      undefined,
+    );
+  }
   if (res.status === 429) {
     const retryAfter = res.headers.get("retry-after");
     const hint = retryAfter ? ` Retry after ${retryAfter}s.` : "";
