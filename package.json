@@ -1,7 +1,7 @@
 {
   "name": "mcp-standardnotes",
   "version": "0.6.0",
-  "description": "MCP server giving Claude end-to-end encrypted access to a Standard Notes vault (protocol 004, local stdio only)",
+  "description": "MCP server giving Claude end-to-end encrypted access to a Standard Notes vault (protocol 004; local stdio by default, opt-in authenticated HTTP)",
   "license": "MIT",
   "author": "Guillaume Ferrari",
   "homepage": "https://github.com/jatm80/mcp-standardnotes#readme",
