@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **Behaviour change: permanent purge is now opt-in.** `notes_delete` with `permanent: true` is refused unless the operator sets `SN_ALLOW_PERMANENT_DELETE=true`. You still have to pass `permanent: true` explicitly. Trashing (the default) is unchanged.
+- **Behaviour change: `http://` and non-allowlisted server URLs are refused.** `SN_SERVER_URL` must be `https://`, with no credentials, query or fragment, and its host must be in `SN_ALLOWED_HOSTS` (default `api.standardnotes.com`). **Self-hosted users must add their host to `SN_ALLOWED_HOSTS`.** `http://` is accepted only for a loopback host with `SN_ALLOW_INSECURE_LOCALHOST=true`. A stored session now resumes only against the configured `SN_SERVER_URL`, and no longer uses the URL saved in the keychain blob. If they differ, run login again.
+- HTTP redirects from the Standard Notes server are refused instead of followed. Previously, a cross-origin 307 could re-send the `/v2/login` body, including the derived server password.
+- With `SN_CERT_FINGERPRINT` set, TLS hostname verification is no longer skipped. The variable now accepts a comma-separated list of pins.
+- Log redaction was rewritten: it now masks `access_token`, `refresh_token`, `masterKeyHex`, `sessionPayload`, `pw_nonce`, `code_verifier`, `enc_item_key`, `mfa_*`, `apiKey`, `secret`, `cookie`, `content`/`text`, short JWTs, `Bearer` credentials, `004:` payloads and email local parts. UUIDs are no longer masked.
+- Protected notes: `notes_search` no longer matches them, which closes a content oracle. `notes_stats` excludes them from largest/oldest/newest and size/type aggregates and reports only `notes.protected`. `tags_attach`/`tags_detach` refuse protected or edit-locked notes. New `SN_HIDE_PROTECTED=true` hides them from listings entirely.
+- New `SN_READ_ONLY=true` exposes only the read tools, and write handlers also refuse. New `SN_ALLOW_TAG_DELETE` (default `true`) can disable `tags_delete`.
+- `notes_update.text` now enforces the 10 MB limit in UTF-8 bytes. Sync-conflict errors no longer embed the server's encrypted item.
+- Supply chain: removed the upstream npm/MCP Registry publish workflow and `server.json`. GitHub Actions are pinned to commit SHAs with read-only default token permissions. Added CodeQL, dependency review, zizmor and gitleaks workflows. Upgraded `@modelcontextprotocol/sdk` (1.32.2), `undici` (7.30.2) and transitive dependencies to clear `npm audit` HIGH/CRITICAL findings, except `zod` 3.x (GHSA-mrhx-c7xc-m3w5, which is fixed only in zod 4).
+
+### Changed
+
+- The MCP server now reports the `package.json` version, not a hard-coded `0.1.0`.
+
 ## [0.6.0] — 2026-08-06
 
 ### Added

@@ -110,16 +110,26 @@ Then `/mcp` to reconnect.
 | Variable | Default | Description |
 |---|---|---|
 | `SN_EMAIL` | *required* | Your SN account email. Must match what you used with `npm run login`. |
-| `SN_SERVER_URL` | `https://api.standardnotes.com` | Sync server URL. Change for self-hosted instances. |
+| `SN_SERVER_URL` | `https://api.standardnotes.com` | Sync server URL. Change for self-hosted instances. Must be `https://`, with no credentials, query or fragment. A stored session only resumes against the same URL; otherwise run login again. |
+| `SN_ALLOWED_HOSTS` | `api.standardnotes.com` | Comma-separated hosts (`host` or `host:port`) that `SN_SERVER_URL` may point at. Self-hosted users add their host here. Setting it replaces the default. |
+| `SN_ALLOW_INSECURE_LOCALHOST` | `false` | `true` accepts `http://` for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`) that is also in `SN_ALLOWED_HOSTS`. For local self-hosted testing only. |
 | `KEYCHAIN_SERVICE` | `mcp-standardnotes` | Override the keychain service name (useful for multiple accounts). |
-| `SN_CERT_FINGERPRINT` | *unset* | SHA-256 TLS cert pin for self-hosted servers (64 hex chars, colons optional). See [docs/self-hosted.md](./docs/self-hosted.md). |
+| `SN_CERT_FINGERPRINT` | *unset* | SHA-256 TLS cert pin(s) for self-hosted servers (64 hex chars each, colons optional). Comma-separate several pins so a certificate rotation can overlap. Hostname verification still applies. See [docs/self-hosted.md](./docs/self-hosted.md). |
+| `SN_READ_ONLY` | `false` | `true` registers only the read tools (`notes_list`, `notes_stats`, `notes_search`, `notes_get`, `tags_list`, `tags_get`, `sync`). Write handlers also refuse. |
+| `SN_ALLOW_PERMANENT_DELETE` | `false` | `true` allows `notes_delete` with `permanent: true`. Otherwise purges are refused, and notes can only be moved to the trash. |
+| `SN_ALLOW_TAG_DELETE` | `true` | `false` removes `tags_delete` (tags have no trash, so deletion is permanent). |
+| `SN_HIDE_PROTECTED` | `false` | `true` drops protected notes from `notes_list` / `notes_search` instead of showing them masked as `[Protected]`. |
+
+Boolean flags accept `true`/`false` (also `1`/`0`, `yes`/`no`). Any other value is a startup error, so a typo cannot silently switch a guard off.
 
 ## Security at a glance
 
 - Password in RAM only during key derivation. Never logged, never stored.
 - Session + master key hex → OS keychain only. Never plaintext files.
 - stdio transport only. No HTTP port, ever.
-- All logs go to stderr, routed through a redactor that masks passwords, keys, JWTs, and token-like strings.
+- All logs go to stderr, routed through a redactor that masks passwords, keys, session tokens, JWTs, `Bearer` credentials, encrypted payloads, token-like strings and the local part of email addresses (UUIDs are kept).
+- HTTPS only, with a host allowlist. Redirects from the server are refused, never followed.
+- Protected notes are never read, searched, linked or described in stats. Permanent purges are opt-in (`SN_ALLOW_PERMANENT_DELETE`), and `SN_READ_ONLY` disables every write.
 - All tool inputs validated by zod.
 - `npm audit` HIGH/CRITICAL is a merge blocker in CI.
 - Only the protocol 004 *framing* is implemented locally; all cryptographic primitives come from `libsodium-wrappers-sumo`.

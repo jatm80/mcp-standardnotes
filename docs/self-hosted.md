@@ -26,11 +26,13 @@ Use the official Standard Notes app (web or desktop) and register against your s
 
 ### 2. Configure mcp-standardnotes
 
-Pass `SN_SERVER_URL` when running the login and the server:
+Pass `SN_SERVER_URL` when running the login and the server, and add your host to `SN_ALLOWED_HOSTS`. Only `api.standardnotes.com` is allowed by default, and `https://` is required:
 
 ```bash
-SN_SERVER_URL=https://sn.example.com SN_EMAIL=you@example.com npm run login
+SN_ALLOWED_HOSTS=sn.example.com SN_SERVER_URL=https://sn.example.com SN_EMAIL=you@example.com npm run login
 ```
+
+For a throwaway local server on plain HTTP, also set `SN_ALLOW_INSECURE_LOCALHOST=true`. This works for loopback hosts only, e.g. `SN_SERVER_URL=http://localhost:3000` with `SN_ALLOWED_HOSTS=localhost`.
 
 Then in your Claude config:
 
@@ -43,7 +45,8 @@ Then in your Claude config:
       "args": ["/absolute/path/to/mcp-standardnotes/dist/index.js"],
       "env": {
         "SN_EMAIL": "you@example.com",
-        "SN_SERVER_URL": "https://sn.example.com"
+        "SN_SERVER_URL": "https://sn.example.com",
+        "SN_ALLOWED_HOSTS": "sn.example.com"
       }
     }
   }
@@ -52,7 +55,7 @@ Then in your Claude config:
 
 ### 3. Pin the TLS certificate (recommended)
 
-For self-hosted servers — especially homelab setups with self-signed or short-lived certs — set `SN_CERT_FINGERPRINT` to the SHA-256 fingerprint of the server's leaf certificate. The MCP will refuse to talk to any other certificate, even if a CA in your trust store would otherwise vouch for it.
+For self-hosted servers — especially homelab setups with self-signed or short-lived certs — set `SN_CERT_FINGERPRINT` to the SHA-256 fingerprint of the server's leaf certificate. The MCP will refuse to talk to any other certificate, even if a CA in your trust store would otherwise vouch for it. The certificate must still be valid for the hostname in `SN_SERVER_URL`.
 
 Get the fingerprint from your server:
 
@@ -65,10 +68,10 @@ echo | openssl s_client -connect sn.example.com:443 -servername sn.example.com 2
 Output looks like `7a3c9b...` (64 hex chars). Set it in your env:
 
 ```bash
-SN_CERT_FINGERPRINT=7a3c9b... SN_SERVER_URL=https://sn.example.com npm run login
+SN_CERT_FINGERPRINT=7a3c9b... SN_ALLOWED_HOSTS=sn.example.com SN_SERVER_URL=https://sn.example.com npm run login
 ```
 
-And mirror it into your Claude config's `env` block. Re-run the fingerprint extraction after every cert renewal.
+And mirror it into your Claude config's `env` block. Re-run the fingerprint extraction after every cert renewal. To rotate without downtime, list the old and new pins, comma-separated, until the new certificate is live: `SN_CERT_FINGERPRINT=<old>,<new>`.
 
 ## Account / users-per-server
 
@@ -83,6 +86,7 @@ Each MCP instance is single-account. If you host multiple users on the same SN s
       "env": {
         "SN_EMAIL": "alice@example.com",
         "SN_SERVER_URL": "https://sn.example.com",
+        "SN_ALLOWED_HOSTS": "sn.example.com",
         "KEYCHAIN_SERVICE": "mcp-sn-alice"
       }
     },
@@ -92,6 +96,7 @@ Each MCP instance is single-account. If you host multiple users on the same SN s
       "env": {
         "SN_EMAIL": "bob@example.com",
         "SN_SERVER_URL": "https://sn.example.com",
+        "SN_ALLOWED_HOSTS": "sn.example.com",
         "KEYCHAIN_SERVICE": "mcp-sn-bob"
       }
     }
@@ -110,6 +115,7 @@ Each MCP instance is single-account. If you host multiple users on the same SN s
 
 If you can log in via the official SN app but `npm run login` fails, the most common causes are:
 
-- `SN_SERVER_URL` includes a trailing slash or wrong scheme — drop the slash, use `https://`.
+- `SN_SERVER_URL` uses the wrong scheme, or its host is missing from `SN_ALLOWED_HOSTS`. Use `https://` and add the host (the error message names it).
+- The server answers with a redirect. Redirects are refused, so point `SN_SERVER_URL` at the final API URL.
 - TLS cert is invalid (expired, wrong hostname, untrusted CA): fix it at the server, or pin with `SN_CERT_FINGERPRINT` if it's intentional self-signed.
 - Account is on legacy protocol 003: upgrade via the SN app (Preferences → Security → Upgrade Encryption).
