@@ -17,7 +17,7 @@ The `@standardnotes/snjs` package and the modular `@standardnotes/{encryption,mo
 - **MCP SDK**: `@modelcontextprotocol/sdk`
 - **Crypto**: `libsodium-wrappers-sumo` (Argon2id + XChaCha20-Poly1305 IETF)
 - **HTTP**: native `fetch` (Node 20+)
-- **MCP transport**: stdio (local, no network exposure)
+- **MCP transport**: stdio (default, local, no network exposure); opt-in Streamable HTTP (`MCP_TRANSPORT=http`, stateless, `node:http`)
 
 ## Commands
 
@@ -28,15 +28,23 @@ npm run dev            # Watch mode (tsx)
 npm run typecheck      # Type-check without emitting
 npm test               # Run tests (vitest)
 npm run lint           # ESLint
+npm run token -- --id <name> --scopes <a,b>   # Mint an HTTP bearer token
 ```
 
 ## Structure
 
 ```
 src/
-  index.ts             # MCP stdio entry point
-  server.ts            # McpServer + tool registration
+  index.ts             # MCP entry point (stdio by default, HTTP opt-in)
+  server.ts            # McpServer + tool registration, transport selection
   cli/login.ts         # `npm run login` — interactive prompt + keychain
+  cli/token.ts         # `npm run token` — mint an HTTP bearer token + its hash
+  http/
+    config.ts          # MCP_TRANSPORT / MCP_HTTP_* / allowlist env parsing
+    tokens.ts          # tokens file (sha256 only), constant-time bearer check
+    scopes.ts          # scope → tool mapping, capped by the policy
+    rateLimit.ts       # per-token token bucket
+    server.ts          # node:http front: /mcp, /healthz, /readyz, controls, audit log
   sn/
     client.ts          # Orchestration: login/session → HTTP + protocol
     crypto.ts          # libsodium wrapper (argon2id, xchacha20poly1305)
@@ -70,7 +78,7 @@ src/
 <important if="adding/modifying a tool, storage, logging, or auth">
 1. **Password is never logged, never stored.** The user password never appears in cleartext or hashed form in logs, files, or persistent env vars. It's only used in memory to derive the root key.
 2. **Session storage**: the session/tokens are stored via `keytar` (macOS Keychain / Linux libsecret / Windows Credential Vault). NEVER in a plaintext file under `~/.config`.
-3. **stdio transport only.** No HTTP port is opened. If a network transport is requested, refuse it and explain the risk.
+3. **Transport: stdio is the default; HTTP is opt-in, requires bearer auth + tool-level authorisation, binds to loopback unless explicitly configured, and must sit behind TLS terminated upstream.** Never add any other network transport (SSE, WebSocket, unauthenticated HTTP), never terminate TLS in-process as a substitute for the upstream proxy, and never expose a tool over HTTP without a scope that grants it. See `docs/http-transport.md`.
 4. **Logs**: route all output through `security/redact.ts`, which masks fields `password`, `mk`, `ak`, `pw`, `itemsKey`, `authKeyParams`, JWTs, and any string that looks like a token (≥ 32 chars base64/hex).
 5. **Input validation**: every MCP tool input is validated by `zod`. Strict UUID format, max content length (10 MB).
 6. **Destructive confirmation**: `notes_delete` with `permanent=true` MUST require an explicit flag on the tool arg — no silent purges.
@@ -95,7 +103,8 @@ First boot triggers an interactive login (stdin prompt outside MCP, via `npm run
 - **Sync conflicts**: the server can produce conflicts; `notes_update` should fetch the fresh note before writing. Current code throws on conflict.
 - **Legacy protocol 003**: refuse accounts not migrated to 004 with a clear error — no workaround.
 - **Rate limiting**: the SN server rate-limits auth (~5/min). Don't retry in a loop on 429.
-- **MCP stdio**: any `console.log` breaks the protocol. Use `console.error` for logs, or a logger that only writes to stderr.
+- **MCP stdio**: any `console.log` breaks the protocol. Use `console.error` for logs, or a logger that only writes to stderr. In HTTP mode stdout stays unused too.
+- **HTTP mode concurrency**: requests run concurrently against one shared `SnClient`; sync/refresh serialisation lands in PR 2. Until then `MCP_HTTP_MAX_CONCURRENT=1` serialises requests if needed.
 
 ## Tests
 
