@@ -16,7 +16,6 @@
       "Bash(wget:*)",
       "Bash(cat .env)",
       "Bash(cat .env.local)",
-      "Bash(git push:*)",
       "Bash(git push --force:*)",
       "Read(.env)",
       "Read(.env.local)"
