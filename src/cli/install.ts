@@ -5,7 +5,7 @@ import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
-import keytar from "keytar";
+import { loadKeytar } from "../sn/store/keychain.js";
 
 const KEYCHAIN_SERVICE = process.env.KEYCHAIN_SERVICE ?? "mcp-standardnotes";
 
@@ -77,6 +77,7 @@ async function backupOnce(path: string): Promise<string | null> {
 
 async function pickEmail(): Promise<string> {
   if (process.env.SN_EMAIL) return process.env.SN_EMAIL;
+  const keytar = await loadKeytar();
   const creds = await keytar.findCredentials(KEYCHAIN_SERVICE);
   if (creds.length === 1 && creds[0]) return creds[0].account;
   if (creds.length === 0) {
