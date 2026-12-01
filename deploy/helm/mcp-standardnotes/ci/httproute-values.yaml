@@ -1,0 +1,30 @@
+sn:
+  email: user@example.com
+  serverUrl: https://notes-api.example.com
+  allowedHosts: [notes-api.example.com]
+existingSecret: mcp-standardnotes-secrets
+secretKeys:
+  storeOldKey: store.old.key
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: internal-gateway
+      namespace: gateway-system
+      sectionName: https
+  hostnames: [notes.example.com]
+networkPolicy:
+  ingress:
+    gateway:
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: gateway-system
+      podSelector: {}
+  egress:
+    extra:
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: standardnotes
+        ports:
+          - protocol: TCP
+            port: 443

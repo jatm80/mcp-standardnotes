@@ -1,0 +1,8 @@
+# Rendered by CI (helm lint + kubeconform). Example values only.
+sn:
+  email: user@example.com
+existingSecret: mcp-standardnotes-secrets
+networkPolicy:
+  egress:
+    standardNotes:
+      cidrs: [203.0.113.0/24]

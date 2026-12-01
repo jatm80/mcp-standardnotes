@@ -1,0 +1,22 @@
+suite: notes
+templates:
+  - NOTES.txt
+values:
+  - values/base.yaml
+release:
+  name: notes
+  namespace: tools
+tests:
+  - it: explains the kubectl exec login and the restart
+    asserts:
+      - matchRegexRaw:
+          pattern: "kubectl -n tools exec -it deploy/notes-mcp-standardnotes -- /nodejs/bin/node dist/cli/login.js"
+      - matchRegexRaw:
+          pattern: "kubectl -n tools rollout restart deploy/notes-mcp-standardnotes"
+  - it: tells to delete the password Secret when the login Job is enabled
+    set:
+      loginJob.enabled: true
+      loginJob.existingSecret: sn-login
+    asserts:
+      - matchRegexRaw:
+          pattern: "kubectl -n tools delete secret sn-login"
