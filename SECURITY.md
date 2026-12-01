@@ -36,9 +36,13 @@ back-porting to older lines while the project is pre-1.0.
   threat model.
 - **The password lives in RAM only**, during key derivation. It is never
   logged, never written to disk, never stored in an environment variable.
-- **Secrets go to the OS keychain only** (`keytar` → macOS Keychain / Linux
-  libsecret / Windows Credential Vault). The session token and master-key hex
-  are never written to plaintext files.
+- **Secrets go to the OS keychain or an encrypted file only.** By default
+  `keytar` → macOS Keychain / Linux libsecret / Windows Credential Vault. For
+  headless hosts, `SN_CREDENTIAL_STORE=encrypted-file` stores the session
+  encrypted with libsodium XChaCha20-Poly1305 (AAD binds version, email and
+  server URL) in a `0600` file written atomically, with the key in a separate
+  file. The session token and master-key hex are never written to plaintext
+  files. See [docs/credential-store.md](./docs/credential-store.md).
 - **stdio is the default; HTTP is opt-in.** By default the server opens no
   network port. `MCP_TRANSPORT=http` enables the Streamable HTTP transport,
   which requires a bearer token per client (only SHA-256 hashes are stored),

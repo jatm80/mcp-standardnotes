@@ -14,10 +14,11 @@ The rule for this mode:
 The process itself **does not speak TLS**. Put it behind an Ingress, service
 mesh or reverse proxy that terminates TLS, or keep it on loopback.
 
-> **Session storage.** In this release HTTP mode still resumes the Standard
-> Notes session from the OS keychain, like stdio. Run `mcp-standardnotes-login`
-> on the same host first. Headless/container credential storage is planned
-> separately.
+> **Session storage.** HTTP mode resumes a stored Standard Notes session; it
+> never logs in by itself. Log in first with `mcp-standardnotes-login` using the
+> same store settings. On a headless host or in a container, use
+> `SN_CREDENTIAL_STORE=encrypted-file` and `--non-interactive` login. See
+> [credential-store.md](./credential-store.md).
 
 ## How it works
 
@@ -28,7 +29,9 @@ mesh or reverse proxy that terminates TLS, or keep it on loopback.
   stream from or end.
 - `GET /healthz`: liveness. `200 {"status":"ok"}` once the process is up.
 - `GET /readyz`: readiness. `200 {"status":"ready"}` once the initial sync has
-  finished, `503 {"status":"starting"}` before that.
+  finished, `503 {"status":"starting"}` before that, and
+  `503 {"status":"relogin_required"}` once Standard Notes has rejected the
+  refresh token (log in again, then restart).
 - Any other path: `404`.
 
 Health endpoints need no token, return no vault data, and skip the Host check
@@ -82,7 +85,7 @@ It listens on `127.0.0.1:8080` by default.
 | `MCP_ALLOWED_ORIGINS` | *none* | Comma-separated accepted `Origin` values (`https://host[:port]`). Requests without `Origin` (non-browser clients) are allowed; a request with any other `Origin` gets `403`. No CORS headers are ever sent. |
 | `MCP_HTTP_MAX_BODY_BYTES` | `12582912` (12 MiB) | Request body cap, enforced while streaming. Enough for a 10 MB note in JSON. |
 | `MCP_RATE_LIMIT_PER_MIN` | `120` | Requests per minute per token (token bucket). |
-| `MCP_HTTP_MAX_CONCURRENT` | `1` | Maximum in-flight `/mcp` requests across all tokens. Defaults to `1` because sync and session refresh are not serialised yet (Plan.md PR 2); raising it risks concurrent token refreshes losing the session. |
+| `MCP_HTTP_MAX_CONCURRENT` | `4` | Maximum in-flight `/mcp` requests across all tokens; more get `503`. Standard Notes work is serialised inside the shared client whatever this is set to, so extra slots let requests queue instead of being refused. Each slot can buffer a full request body. |
 
 The `SN_*` policy flags still apply and cap every token: `SN_READ_ONLY` removes
 every write tool, `SN_ALLOW_PERMANENT_DELETE` is still needed for purges, and
@@ -122,8 +125,7 @@ policy gets `403`.
 
 A request holds its `MCP_HTTP_MAX_CONCURRENT` slot until its tool call has
 finished, even if the client disconnects first. Tool calls are not cancellable,
-so freeing the slot early would let a second request overlap a running sync or
-token refresh.
+so freeing the slot early would let more work pile up than the cap allows.
 
 Every response carries `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`. Header, request and keep-alive timeouts are
@@ -288,11 +290,13 @@ in tool responses.
   the operator flag.
 - **Logs.** The audit log records who called which tool and how it ended,
   never arguments or results.
-- **Unchanged:** the master key and the session stay in the server process and
-  the OS keychain; nothing new is written to disk.
+- **Session at rest:** the master key and the session stay in the server
+  process and the selected credential store (OS keychain, or an
+  XChaCha20-Poly1305 encrypted `0600` file). See
+  [credential-store.md](./credential-store.md).
 
-**Known limitation:** sync and token refresh on the shared Standard Notes
-client are not serialised yet (planned separately). That is why
-`MCP_HTTP_MAX_CONCURRENT` defaults to `1`, which processes one request at a
-time. Raising it before serialisation lands risks concurrent token refreshes
-losing the session.
+**Hard constraint: one replica.** Sync, writes and token refresh are
+serialised inside the process (async mutex, single-flight refresh), not across
+processes. Run exactly one instance per account and session store; a second
+one would rotate the refresh token underneath the first and lose the session.
+See [credential-store.md](./credential-store.md#concurrency-and-the-one-replica-constraint).

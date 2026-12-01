@@ -18,7 +18,7 @@ Ask Claude to summarize your notes, draft new ones, organize tags, search across
 
 - 🔒 **End-to-end encrypted.** All decryption happens locally using audited libsodium primitives (Argon2id + XChaCha20-Poly1305 IETF). Your password never leaves RAM; your master key never leaves your machine.
 - 🔌 **Local stdio by default.** No network port is opened unless you opt in to the authenticated [HTTP transport](./docs/http-transport.md).
-- 🔑 **OS keychain for session storage.** macOS Keychain, Linux libsecret, Windows Credential Vault — never plaintext files.
+- 🔑 **OS keychain for session storage.** macOS Keychain, Linux libsecret, Windows Credential Vault — or, for headless hosts, an XChaCha20-Poly1305 encrypted file. Never plaintext files.
 - ☁️ **Works with the official cloud or self-hosted** Standard Notes servers.
 
 ## Features
@@ -123,7 +123,8 @@ claude mcp add --transport http standardnotes https://notes.example.com/mcp --he
 - Scopes (`notes:read`, `notes:write`, `notes:delete`, `notes:purge`, `tags:read`, `tags:write`, `tags:delete`, `sync`) decide which tools a client sees and can call. The `SN_*` policy flags still cap every token.
 - Binds to `127.0.0.1` by default. **The process does not speak TLS**: terminate TLS upstream (Ingress, reverse proxy, tunnel) before exposing it.
 - Host/Origin allowlists, body-size, per-token rate and concurrency limits apply, and each request is audit-logged without arguments or results.
-- The session is still resumed from the OS keychain, so run `mcp-standardnotes-login` on the same host first.
+- The server only resumes a stored session: run `mcp-standardnotes-login` first with the same store settings. For containers use `SN_CREDENTIAL_STORE=encrypted-file` and `mcp-standardnotes-login --non-interactive` ([docs/credential-store.md](./docs/credential-store.md)).
+- Standard Notes work is serialised inside the process (one sync/write at a time, single-flight token refresh). **Run exactly one replica** per account.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -135,7 +136,7 @@ claude mcp add --transport http standardnotes https://notes.example.com/mcp --he
 | `MCP_ALLOWED_ORIGINS` | *none* | Accepted `Origin` values. Requests without `Origin` are allowed. |
 | `MCP_HTTP_MAX_BODY_BYTES` | `12582912` | Request body cap (12 MiB). |
 | `MCP_RATE_LIMIT_PER_MIN` | `120` | Requests per minute per token. |
-| `MCP_HTTP_MAX_CONCURRENT` | `1` | Maximum in-flight `/mcp` requests. Keep at `1` until sync/refresh serialisation lands (Plan.md PR 2); concurrent requests can race the rotating refresh token. |
+| `MCP_HTTP_MAX_CONCURRENT` | `4` | Maximum in-flight `/mcp` requests; more get `503`. SN work is serialised in the client regardless, so extra slots just queue. |
 
 Client setup for Claude Code, n8n and Hermes, the scope table, status codes and the threat model: [docs/http-transport.md](./docs/http-transport.md).
 
@@ -147,6 +148,12 @@ Client setup for Claude Code, n8n and Hermes, the scope table, status codes and 
 | `SN_SERVER_URL` | `https://api.standardnotes.com` | Sync server URL. Change for self-hosted instances. Must be `https://`, with no credentials, query or fragment. A stored session only resumes against the same URL; otherwise run login again. |
 | `SN_ALLOWED_HOSTS` | `api.standardnotes.com` | Comma-separated hosts (`host` or `host:port`) that `SN_SERVER_URL` may point at. Self-hosted users add their host here. Setting it replaces the default. |
 | `SN_ALLOW_INSECURE_LOCALHOST` | `false` | `true` accepts `http://` for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`) that is also in `SN_ALLOWED_HOSTS`. For local self-hosted testing only. |
+| `SN_CREDENTIAL_STORE` | `keychain` | Where the session is stored: `keychain` (OS keychain via the optional `keytar` module) or `encrypted-file`. See [docs/credential-store.md](./docs/credential-store.md). |
+| `SN_STORE_FILE` | *required for `encrypted-file`* | Path of the encrypted session file (mode `0600`). |
+| `SN_STORE_KEY_FILE` | *required for `encrypted-file`* | File with the 32-byte key (raw, base64 or hex), e.g. `openssl rand -base64 32`. |
+| `SN_STORE_OLD_KEY_FILE` | *unset* | Previous key during a rotation; the session is re-encrypted with the new key on load. |
+| `SN_PASSWORD_FILE` | *unset* | `mcp-standardnotes-login --non-interactive` only: file holding the account password. Never read by the server. |
+| `SN_MFA_CODE_FILE` | *unset* | `--non-interactive` login only: file holding the 2FA code (otherwise read from stdin if the server asks). |
 | `KEYCHAIN_SERVICE` | `mcp-standardnotes` | Override the keychain service name (useful for multiple accounts). |
 | `SN_CERT_FINGERPRINT` | *unset* | SHA-256 TLS cert pin(s) for self-hosted servers (64 hex chars each, colons optional). Comma-separate several pins so a certificate rotation can overlap. Hostname verification still applies. See [docs/self-hosted.md](./docs/self-hosted.md). |
 | `SN_READ_ONLY` | `false` | `true` registers only the read tools (`notes_list`, `notes_stats`, `notes_search`, `notes_get`, `tags_list`, `tags_get`, `sync`). Write handlers also refuse. |
@@ -159,7 +166,7 @@ Boolean flags accept `true`/`false` (also `1`/`0`, `yes`/`no`). Any other value 
 ## Security at a glance
 
 - Password in RAM only during key derivation. Never logged, never stored.
-- Session + master key hex → OS keychain only. Never plaintext files.
+- Session + master key hex → OS keychain, or a libsodium XChaCha20-Poly1305 encrypted `0600` file for headless use. Never plaintext files.
 - stdio by default. HTTP is opt-in, requires bearer auth plus per-tool scopes, binds to loopback unless configured otherwise, and must sit behind TLS terminated upstream.
 - All logs go to stderr, routed through a redactor that masks passwords, keys, session tokens, JWTs, `Bearer` credentials, encrypted payloads, token-like strings and the local part of email addresses (UUIDs are kept).
 - HTTPS only, with a host allowlist. Redirects from the server are refused, never followed.
