@@ -100,13 +100,15 @@ mcp-standardnotes-login --non-interactive
 - The long-running server never reads `SN_PASSWORD_FILE` and never logs in by
   itself; it only resumes the stored session.
 
-Recommended flows in Kubernetes:
+Recommended flows in Kubernetes (details in [kubernetes.md](./kubernetes.md#4-log-in)):
 
-- **Interactive, works with 2FA:** `kubectl exec -it <pod> -- node dist/cli/login.js`
-  with the store variables already set on the pod.
-- **One-shot Job:** run `--non-interactive` with the password in a temporary
-  Secret mounted as a file, then delete the Secret. Codes from an authenticator
-  app expire quickly, so prefer the interactive flow when 2FA is on.
+- **Interactive, works with 2FA:** `kubectl exec -it <pod> -- /nodejs/bin/node dist/cli/login.js`
+  (the distroless image has no shell) with the store variables already set on
+  the pod, then restart the Deployment.
+- **One-shot Job:** the chart's optional `loginJob` runs `--non-interactive`
+  with the password in a temporary Secret mounted as a file; delete the
+  Secret afterwards. Codes from an authenticator app expire quickly, so prefer
+  the interactive flow when 2FA is on.
 
 `mcp-standardnotes-logout` deletes the session from the selected store.
 
