@@ -1,0 +1,13 @@
+apiVersion: v2
+name: mcp-standardnotes
+description: MCP server for an end-to-end encrypted Standard Notes vault, served over authenticated Streamable HTTP
+type: application
+version: 0.1.0
+appVersion: "0.6.0"
+home: https://github.com/jatm80/mcp-standardnotes
+sources:
+  - https://github.com/jatm80/mcp-standardnotes
+keywords:
+  - mcp
+  - standard-notes
+  - e2ee

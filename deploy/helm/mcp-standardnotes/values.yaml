@@ -1,0 +1,134 @@
+# Default values for mcp-standardnotes. See docs/kubernetes.md.
+
+# -- Number of server pods: 1, or 0 to stop it. Anything above 1 fails the
+# render: sync, writes and token refresh are serialised in-process only, and
+# Standard Notes rotates the refresh token, so a second replica would lose the
+# session.
+replicaCount: 1
+
+image:
+  repository: ghcr.io/jatm80/mcp-standardnotes
+  # -- Defaults to the chart appVersion.
+  tag: ""
+  # -- Image digest (sha256:...). Takes precedence over the tag; recommended.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# -- Existing Secret with the HTTP bearer token hashes file and the session
+# store key. Required: the chart never renders secret values. Works with
+# External Secrets, Sealed Secrets or `kubectl create secret`.
+existingSecret: ""
+secretKeys:
+  # -- Key holding the tokens file (JSON array of { id, sha256, scopes }).
+  tokens: tokens.json
+  # -- Key holding the 32-byte store key (raw, base64 or hex).
+  storeKey: store.key
+  # -- Key holding the previous store key, only while rotating it. Leave
+  # empty otherwise.
+  storeOldKey: ""
+
+sn:
+  # -- Standard Notes account email (required).
+  email: ""
+  # -- Standard Notes API endpoint (https only).
+  serverUrl: https://api.standardnotes.com
+  # -- Hosts SN_SERVER_URL may point at (SN_ALLOWED_HOSTS). Empty keeps the
+  # application default (api.standardnotes.com); a self-hosted server must be
+  # listed here.
+  allowedHosts: []
+  # -- Optional SHA-256 TLS certificate pins (SN_CERT_FINGERPRINT); list
+  # several to overlap a certificate rotation.
+  certFingerprints: []
+
+# -- Tool policy. It caps every token's scopes.
+policy:
+  # -- SN_READ_ONLY: only register read tools.
+  readOnly: false
+  # -- SN_ALLOW_PERMANENT_DELETE: allow notes_delete with permanent:true
+  # (irreversible; the token also needs the notes:purge scope).
+  allowPermanentDelete: false
+  # -- SN_ALLOW_TAG_DELETE: allow tags_delete (tags have no trash). Off in
+  # this chart, unlike the local default.
+  allowTagDelete: false
+  # -- SN_HIDE_PROTECTED: drop protected notes from listings instead of
+  # masking them.
+  hideProtected: false
+
+# -- Streamable HTTP settings. Bind address (0.0.0.0) and port (8080) are
+# fixed; TLS terminates upstream.
+http:
+  # -- MCP_HTTP_MAX_CONCURRENT: in-flight /mcp requests. Standard Notes work is
+  # serialised in-process, so extra slots only queue.
+  maxConcurrent: 4
+  # -- MCP_RATE_LIMIT_PER_MIN: requests per minute per token.
+  rateLimitPerMin: 120
+  # -- MCP_HTTP_MAX_BODY_BYTES (12 MiB fits a 10 MB note in JSON).
+  maxBodyBytes: 12582912
+  # -- MCP_ALLOWED_ORIGINS: browser origins to accept (https://host[:port]).
+  allowedOrigins: []
+  # -- Add the Service's in-cluster DNS names to MCP_ALLOWED_HOSTS, for
+  # clients in the cluster (n8n, agents) that call the Service directly.
+  # The Ingress hosts / HTTPRoute hostnames are always added.
+  allowServiceHosts: true
+  # -- More accepted Host values (host or host:port), e.g. a hostname that a
+  # proxy rewrites to.
+  extraAllowedHosts: []
+
+service:
+  # -- Port of the ClusterIP Service (always ClusterIP).
+  port: 8080
+
+# -- Cluster DNS domain, used for the in-cluster Service names above.
+clusterDomain: cluster.local
+
+ingress:
+  enabled: false
+
+httpRoute:
+  enabled: false
+
+# -- Server container resources. The decrypted vault is cached in memory:
+# raise the memory limit for large vaults.
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+# -- Probe timings (the paths are fixed: /healthz and /readyz).
+probes:
+  liveness:
+    initialDelaySeconds: 5
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# -- Size limit of the /tmp emptyDir (the root filesystem is read-only).
+tmpSizeLimit: 16Mi
+
+persistence:
+  # -- Use an existing PersistentVolumeClaim instead of creating one.
+  existingClaim: ""
+  # -- StorageClass for the session volume. Empty uses the cluster default.
+  # Prefer a class that encrypts at rest (the session file is already
+  # encrypted with the store key, this adds a second layer).
+  storageClassName: ""
+  # -- ReadWriteOnce is enough (one replica). The optional login Job mounts
+  # the same claim and is scheduled on the server's node for that reason, so
+  # ReadWriteOncePod does not work with the Job (use kubectl exec instead).
+  accessModes:
+    - ReadWriteOnce
+  # -- The session file is a few KiB; many provisioners round up to 1Gi.
+  size: 1Gi
+  annotations: {}

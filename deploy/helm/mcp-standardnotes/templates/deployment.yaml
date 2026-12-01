@@ -1,0 +1,97 @@
+{{- include "mcp-standardnotes.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mcp-standardnotes.fullname" . }}
+  labels:
+    {{- include "mcp-standardnotes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: {{ int .Values.replicaCount }}
+  # Never run an old and a new pod side by side: both would refresh the same
+  # rotating Standard Notes token and one of them would lose the session.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "mcp-standardnotes.serverSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mcp-standardnotes.labels" . | nindent 8 }}
+        app.kubernetes.io/component: server
+    spec:
+      serviceAccountName: {{ include "mcp-standardnotes.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "mcp-standardnotes.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: mcp-standardnotes
+          image: {{ include "mcp-standardnotes.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "mcp-standardnotes.containerSecurityContext" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          # /healthz answers as soon as the process listens; /readyz only once
+          # the initial sync finished (503 while starting or when a re-login
+          # is required). A failed readiness never restarts the pod, so an
+          # expired session does not turn into a login retry loop.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            {{- toYaml .Values.probes.liveness | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            {{- toYaml .Values.probes.readiness | nindent 12 }}
+          env:
+            - name: MCP_TRANSPORT
+              value: http
+            # The pod IP must be reachable from the Service; TLS terminates
+            # at the Ingress / Gateway (the process does not speak TLS).
+            - name: MCP_HTTP_HOST
+              value: 0.0.0.0
+            - name: MCP_HTTP_PORT
+              value: "8080"
+            - name: MCP_AUTH_TOKENS_FILE
+              value: {{ include "mcp-standardnotes.secretsDir" . }}/tokens.json
+            - name: MCP_HTTP_MAX_CONCURRENT
+              value: {{ .Values.http.maxConcurrent | int | quote }}
+            - name: MCP_RATE_LIMIT_PER_MIN
+              value: {{ .Values.http.rateLimitPerMin | int | quote }}
+            - name: MCP_HTTP_MAX_BODY_BYTES
+              value: {{ .Values.http.maxBodyBytes | int64 | quote }}
+            {{- with include "mcp-standardnotes.allowedHosts" . }}
+            - name: MCP_ALLOWED_HOSTS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.http.allowedOrigins }}
+            - name: MCP_ALLOWED_ORIGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- include "mcp-standardnotes.snEnv" . | nindent 12 }}
+            - name: SN_READ_ONLY
+              value: {{ .Values.policy.readOnly | toString | quote }}
+            - name: SN_ALLOW_PERMANENT_DELETE
+              value: {{ .Values.policy.allowPermanentDelete | toString | quote }}
+            - name: SN_ALLOW_TAG_DELETE
+              value: {{ .Values.policy.allowTagDelete | toString | quote }}
+            - name: SN_HIDE_PROTECTED
+              value: {{ .Values.policy.hideProtected | toString | quote }}
+            {{- include "mcp-standardnotes.storeEnv" . | nindent 12 }}
+          volumeMounts:
+            {{- include "mcp-standardnotes.volumeMounts" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        {{- include "mcp-standardnotes.volumes" . | nindent 8 }}
