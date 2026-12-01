@@ -50,7 +50,9 @@ How the file is protected:
   email and server URL are not in it in clear text.
 - The AEAD additional data binds the format version, the account email and the
   configured `SN_SERVER_URL`. A file copied to another account or deployment,
-  or edited in any way, fails to decrypt.
+  or edited in any way, fails to decrypt. That is reported as "re-login
+  required": the session is never used, but in HTTP mode the server stays up
+  (`/readyz` 503 `relogin_required`) so a new login can overwrite the file.
 - Writes are atomic: an exclusive `0600` temp file in the same directory,
   `fsync`, `rename`, then `fsync` of the directory. A crash leaves the old or
   the new session, never a torn file.
