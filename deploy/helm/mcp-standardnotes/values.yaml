@@ -207,3 +207,31 @@ networkPolicy:
     # -- More NetworkPolicyEgressRules, verbatim (egress proxy, in-cluster
     # Standard Notes, NodeLocal DNSCache at 169.254.20.10/32, ...).
     extra: []
+
+# -- Optional one-shot headless login Job (`login --non-interactive`). The
+# primary path is `kubectl exec -it` into the server pod (works with 2FA, no
+# password in the cluster); see docs/kubernetes.md. When enabled, the Job
+# reads the password from a temporary Secret you create, writes the session
+# to the same encrypted store on the PVC, and runs on the server pod's node
+# (ReadWriteOnce volume), so the server must be running. Afterwards: delete
+# the password Secret, set enabled back to false, and restart the Deployment.
+loginJob:
+  enabled: false
+  # -- Existing temporary Secret holding the password (required when enabled).
+  existingSecret: ""
+  # -- Key of the password in that Secret.
+  passwordKey: password
+  # -- Optional key of a 2FA code in that Secret (codes expire quickly:
+  # prefer kubectl exec when 2FA is on).
+  mfaCodeKey: ""
+  # -- Delete the finished Job (and its pod and logs) after this many seconds.
+  ttlSecondsAfterFinished: 3600
+  activeDeadlineSeconds: 300
+  # -- Argon2id key derivation needs some memory.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi

@@ -90,24 +90,30 @@ seccompProfile:
 /run/secrets/mcp-standardnotes
 {{- end }}
 
-{{/* Volumes shared by the server and the login Job. */}}
+{{/*
+Volumes shared by the server and the login Job. Pass a dict with "root" (the
+chart context) and "tokens" (mount the HTTP tokens file: server only).
+*/}}
 {{- define "mcp-standardnotes.volumes" -}}
+{{- $ := .root }}
 - name: tmp
   emptyDir:
-    sizeLimit: {{ .Values.tmpSizeLimit }}
+    sizeLimit: {{ $.Values.tmpSizeLimit }}
 - name: data
   persistentVolumeClaim:
-    claimName: {{ include "mcp-standardnotes.claimName" . }}
+    claimName: {{ include "mcp-standardnotes.claimName" $ }}
 - name: secrets
   secret:
-    secretName: {{ .Values.existingSecret }}
+    secretName: {{ $.Values.existingSecret }}
     defaultMode: 288 # 0440: readable through the fsGroup only
     items:
-      - key: {{ .Values.secretKeys.tokens }}
+      {{- if .tokens }}
+      - key: {{ $.Values.secretKeys.tokens }}
         path: tokens.json
-      - key: {{ .Values.secretKeys.storeKey }}
+      {{- end }}
+      - key: {{ $.Values.secretKeys.storeKey }}
         path: store.key
-      {{- with .Values.secretKeys.storeOldKey }}
+      {{- with $.Values.secretKeys.storeOldKey }}
       - key: {{ . }}
         path: store.old.key
       {{- end }}

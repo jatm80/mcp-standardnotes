@@ -94,4 +94,4 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
-        {{- include "mcp-standardnotes.volumes" . | nindent 8 }}
+        {{- include "mcp-standardnotes.volumes" (dict "root" . "tokens" true) | nindent 8 }}
