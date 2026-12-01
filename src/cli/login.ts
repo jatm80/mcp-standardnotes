@@ -3,7 +3,9 @@ import readline from "node:readline";
 import { logger } from "../security/logger.js";
 import { createClientFromLogin } from "../sn/client.js";
 import { resolveServerUrl } from "../sn/serverUrl.js";
+import { credentialStore } from "../sn/session.js";
 import { installDesktop, resolvePaths } from "./install.js";
+import { nonInteractiveLogin, readStdinLine } from "./loginHeadless.js";
 
 const CTRL_C = "";
 const DEL = "";
@@ -70,8 +72,39 @@ function prompt(question: string, silent = false): Promise<string> {
   return silent ? promptSilent(question) : promptVisible(question);
 }
 
+function logLoginFailure(err: unknown): never {
+  const causes: string[] = [];
+  let cur: unknown = err;
+  while (cur instanceof Error) {
+    causes.push(cur.message);
+    cur = (cur as Error & { cause?: unknown }).cause;
+  }
+  logger.error("Login failed", {
+    message: causes[0] ?? String(err),
+    causes: causes.slice(1),
+  });
+  process.exit(1);
+}
+
+async function headless(): Promise<void> {
+  try {
+    const { email, serverUrl, store } = await nonInteractiveLogin({ readStdinLine });
+    logger.info("Login OK", { email, serverUrl, store });
+    process.stdout.write(`Login successful. Session saved in ${store}.\n`);
+  } catch (err) {
+    logLoginFailure(err);
+  }
+}
+
 async function main(): Promise<void> {
+  if (process.argv.slice(2).includes("--non-interactive")) {
+    await headless();
+    return;
+  }
   const serverUrl = resolveServerUrl();
+  // Fail on a misconfigured store before prompting or contacting SN.
+  const store = await credentialStore();
+  await store.ready();
   const envEmail = process.env.SN_EMAIL;
   const email = envEmail ?? (await prompt("Email: "));
   if (!email) throw new Error("email is required");
@@ -86,8 +119,8 @@ async function main(): Promise<void> {
       async () => prompt("Two-factor code (6 digits): "),
     );
     password = "";
-    logger.info("Login OK, session stored in keychain", { email, serverUrl });
-    process.stdout.write("Login successful. Session saved in OS keychain.\n");
+    logger.info("Login OK", { email, serverUrl, store: store.description });
+    process.stdout.write(`Login successful. Session saved in ${store.description}.\n`);
 
     if (process.platform === "darwin" || process.platform === "win32") {
       const ans = (
@@ -124,18 +157,8 @@ async function main(): Promise<void> {
     }
   } catch (err) {
     password = "";
-    const causes: string[] = [];
-    let cur: unknown = err;
-    while (cur instanceof Error) {
-      causes.push(cur.message);
-      cur = (cur as Error & { cause?: unknown }).cause;
-    }
-    logger.error("Login failed", {
-      message: causes[0] ?? String(err),
-      causes: causes.slice(1),
-    });
-    process.exit(1);
+    logLoginFailure(err);
   }
 }
 
-main();
+main().catch(logLoginFailure);

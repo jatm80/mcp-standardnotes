@@ -18,7 +18,7 @@ async function main(): Promise<void> {
 
   const serverUrl = resolveServerUrl();
   const stored = await loadSession(email);
-  if (!stored) throw new Error("No session in keychain; run `npm run login`");
+  if (!stored) throw new Error("No stored session; run `npm run login`");
   if (!isSameServerUrl(stored.serverUrl, serverUrl)) {
     throw new Error(
       "Stored session belongs to a different server than SN_SERVER_URL; " +

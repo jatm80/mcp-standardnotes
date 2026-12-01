@@ -44,6 +44,10 @@ On create/update, if the server returns conflicts, the MCP throws with the confl
 
 ### keytar fails to install on Linux
 
+`keytar` is an optional dependency: if it fails to build, `npm install` still
+succeeds, and only the default keychain store is unavailable. On a headless
+host or in a container, use `SN_CREDENTIAL_STORE=encrypted-file` instead (see
+[credential-store.md](./credential-store.md)). For the keychain store,
 `keytar` needs `libsecret` at build time. On Debian/Ubuntu:
 
 ```bash
@@ -58,7 +62,7 @@ sudo dnf install libsecret-devel
 
 ### I want to switch accounts
 
-Wipe the current session from the keychain, then re-login:
+Wipe the current session from the store, then re-login:
 
 ```bash
 SN_EMAIL=old@example.com npm run logout

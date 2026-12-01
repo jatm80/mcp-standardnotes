@@ -35,6 +35,8 @@ import type {
   VaultStats,
 } from "./types.js";
 import { fromHex, toHex } from "./crypto.js";
+import { Mutex, SingleFlight } from "./concurrency.js";
+import { ReloginRequiredError } from "./errors.js";
 
 export interface SnClient {
   listNotes(opts: {
@@ -87,7 +89,14 @@ export interface SnClient {
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
   sync(): Promise<{ notes: number; tags: number; syncedAt: string }>;
+  /**
+   * True once the refresh token was rejected: every SN call fails until the
+   * operator logs in again. Drives /readyz in HTTP mode.
+   */
+  needsRelogin(): boolean;
 }
+
+type SnOperations = Omit<SnClient, "needsRelogin">;
 
 export interface SnClientConfig {
   serverUrl: string;
@@ -114,6 +123,16 @@ interface ClientState {
   // items_key that arrives on a later sync page) can clear the count.
   decryptFailedNotes: Set<string>;
   decryptFailedTags: Set<string>;
+  // Serialises every public operation: fullSync, writes and persistence all
+  // mutate the fields above. Re-entrant, so a write that forces a fullSync
+  // inside the lock does not deadlock.
+  lock: Mutex;
+  // Concurrent 401s share one /v1/sessions/refresh call: refresh tokens
+  // rotate, so a second refresh with the same token would fail.
+  refresh: SingleFlight<void>;
+  // Set when SN rejects the refresh token. Sticky: SN rate-limits auth, so
+  // the client stops calling it instead of retrying.
+  reloginRequired: boolean;
 }
 
 // Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
@@ -197,6 +216,9 @@ export async function createClientFromLogin(
     lastSyncAt: 0,
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
+    lock: new Mutex(),
+    refresh: new SingleFlight(),
+    reloginRequired: false,
   };
 
   await saveSession(config.email, {
@@ -263,6 +285,9 @@ export async function createClientFromSession(
     lastSyncAt: 0,
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
+    lock: new Mutex(),
+    refresh: new SingleFlight(),
+    reloginRequired: false,
   };
   await fullSync(state);
   return buildClient(state);
@@ -283,23 +308,38 @@ async function persistSession(state: ClientState): Promise<void> {
   });
 }
 
-async function callSync(
+/**
+ * Persistence must not fail the operation that triggered it: the in-memory
+ * session stays valid, and the next persist retries the write.
+ */
+async function persistBestEffort(
   state: ClientState,
-  params: Parameters<typeof http.sync>[1],
-): Promise<http.SyncResponse> {
+  what: string,
+  level: "warn" | "error" = "warn",
+): Promise<void> {
   try {
-    return await http.sync(
-      { serverUrl: state.serverUrl, authToken: state.authToken },
-      params,
-    );
+    await persistSession(state);
   } catch (err) {
-    if (
-      !(err instanceof http.SnApiError) ||
-      err.status !== 401 ||
-      !state.refreshToken
-    ) {
-      throw err;
-    }
+    logger[level](`Failed to persist ${what}; it will be lost on restart`, {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/** SN refused the refresh token itself (expired or revoked), as opposed to a
+ * network error, rate limit or server fault that may clear up. */
+function isAuthRejection(err: unknown): boolean {
+  return (
+    err instanceof http.SnApiError &&
+    (err.status === 400 || err.status === 401 || err.status === 403)
+  );
+}
+
+/** Rotates the session tokens once, however many callers saw a 401. */
+async function refreshTokens(state: ClientState, rejected: string): Promise<void> {
+  // Another caller already rotated the token while this request was in flight.
+  if (state.authToken !== rejected) return;
+  await state.refresh.do(async () => {
     logger.info("Access token rejected (401); refreshing");
     let fresh: http.SessionTokens;
     try {
@@ -309,14 +349,43 @@ async function callSync(
         state.refreshToken,
       );
     } catch (refreshErr) {
+      if (isAuthRejection(refreshErr)) {
+        state.reloginRequired = true;
+        logger.error(
+          "Standard Notes refresh token expired or was revoked: re-login required. " +
+            "Run `mcp-standardnotes-login` (or `npm run login`) and restart; not retrying.",
+        );
+        throw new ReloginRequiredError();
+      }
       throw new Error(
-        "Session refresh failed; run `npm run login` to re-authenticate. " +
+        "Session refresh failed; will retry on the next request. " +
           (refreshErr instanceof Error ? refreshErr.message : String(refreshErr)),
       );
     }
     state.authToken = fresh.access_token;
     state.refreshToken = fresh.refresh_token;
-    await persistSession(state);
+    // Losing rotated tokens on restart means a forced re-login.
+    await persistBestEffort(state, "refreshed session tokens", "error");
+  });
+}
+
+async function callSync(
+  state: ClientState,
+  params: Parameters<typeof http.sync>[1],
+): Promise<http.SyncResponse> {
+  if (state.reloginRequired) throw new ReloginRequiredError();
+  const token = state.authToken;
+  try {
+    return await http.sync({ serverUrl: state.serverUrl, authToken: token }, params);
+  } catch (err) {
+    if (
+      !(err instanceof http.SnApiError) ||
+      err.status !== 401 ||
+      !state.refreshToken
+    ) {
+      throw err;
+    }
+    await refreshTokens(state, token);
     return await http.sync(
       { serverUrl: state.serverUrl, authToken: state.authToken },
       params,
@@ -417,13 +486,7 @@ async function fullSync(state: ClientState): Promise<void> {
     decryptFailedTags: state.decryptFailedTags.size,
   });
 
-  try {
-    await persistSession(state);
-  } catch (err) {
-    logger.warn("Failed to persist sync_token to keychain", {
-      message: err instanceof Error ? err.message : String(err),
-    });
-  }
+  await persistBestEffort(state, "sync token");
 }
 
 // Conflict objects carry the server's (encrypted) item and metadata. Only the
@@ -507,7 +570,24 @@ function toFullTag(t: DecryptedTag): Tag {
   };
 }
 
+/** Runs every method of `api` inside the client's lock. */
+function serialised(state: ClientState, api: SnOperations): SnOperations {
+  const out = {} as Record<string, unknown>;
+  for (const [name, fn] of Object.entries(api)) {
+    out[name] = (...args: unknown[]) =>
+      state.lock.run(() => (fn as (...a: unknown[]) => Promise<unknown>)(...args));
+  }
+  return out as unknown as SnOperations;
+}
+
 function buildClient(state: ClientState): SnClient {
+  return {
+    ...serialised(state, buildApi(state)),
+    needsRelogin: () => state.reloginRequired,
+  };
+}
+
+function buildApi(state: ClientState): SnOperations {
   const defaultItemsKey = (): DecryptedItemsKey => {
     const uuid = state.defaultItemsKeyUuid;
     if (!uuid) throw new Error("No default items_key available");
@@ -525,7 +605,11 @@ function buildClient(state: ClientState): SnClient {
     for (const saved of res.saved_items) {
       state.encryptedItemsRaw.set(saved.uuid, saved);
     }
+    const previous = state.syncToken;
     state.syncToken = res.sync_token ?? state.syncToken;
+    if (state.syncToken !== previous) {
+      await persistBestEffort(state, "sync token");
+    }
     return res;
   };
 

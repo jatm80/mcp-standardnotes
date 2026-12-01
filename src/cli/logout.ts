@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { deleteSession } from "../sn/session.js";
+import { credentialStore } from "../sn/session.js";
 
 async function main(): Promise<void> {
   const email = process.env.SN_EMAIL ?? process.argv[2];
@@ -9,11 +9,12 @@ async function main(): Promise<void> {
     );
     process.exit(2);
   }
-  const removed = await deleteSession(email);
+  const store = await credentialStore();
+  const removed = await store.delete(email);
   if (removed) {
-    console.error(`Removed keychain entry for ${email}.`);
+    console.error(`Removed stored session for ${email} from ${store.description}.`);
   } else {
-    console.error(`No keychain entry found for ${email}.`);
+    console.error(`No stored session found for ${email} in ${store.description}.`);
     process.exit(1);
   }
 }

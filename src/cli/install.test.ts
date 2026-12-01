@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// keytar is a top-level import in install.ts. Mock it so the test doesn't
-// dlopen libsecret on the Linux CI runner (which doesn't have it installed).
+// install.ts loads keytar lazily; mock it anyway so no test path can dlopen
+// libsecret on the Linux CI runner (which doesn't have it installed).
 vi.mock("keytar", () => ({
   default: {
     findCredentials: vi.fn(async () => []),

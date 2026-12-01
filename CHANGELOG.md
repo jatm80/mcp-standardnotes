@@ -12,9 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Opt-in Streamable HTTP transport** (`MCP_TRANSPORT=http`). stdio stays the default and is unchanged. Stateless `POST /mcp` served by `node:http` (no Express), one MCP server per request sharing a single Standard Notes client, plus unauthenticated `/healthz` (liveness) and `/readyz` (ready after the initial sync). See [docs/http-transport.md](./docs/http-transport.md).
 - **Bearer-token authentication** from `MCP_AUTH_TOKENS_FILE`: a JSON array of `{ id, sha256, scopes }`. Only SHA-256 hashes are stored and compared in constant time. The server refuses to start in HTTP mode without a valid file.
 - **Per-tool authorisation by scope**: `notes:read`, `notes:write`, `notes:delete`, `notes:purge` (also needs `SN_ALLOW_PERMANENT_DELETE`), `tags:read`, `tags:write`, `tags:delete`, `sync`. Only permitted tools are registered per request, and handlers re-check. The `SN_*` policy caps every token.
-- **HTTP controls**: binds to `127.0.0.1` by default (warning when not loopback); Host/Origin allowlists (`MCP_ALLOWED_HOSTS`, `MCP_ALLOWED_ORIGINS`); body cap enforced while streaming (`MCP_HTTP_MAX_BODY_BYTES`, 12 MiB); per-token rate limit (`MCP_RATE_LIMIT_PER_MIN`); concurrency cap (`MCP_HTTP_MAX_CONCURRENT`, default `1` until sync/refresh serialisation lands), held until the tool call settles even if the client disconnects; JSON-RPC batches rejected with `400`; `Cache-Control: no-store`, `nosniff`, no CORS; server timeouts.
+- **HTTP controls**: binds to `127.0.0.1` by default (warning when not loopback); Host/Origin allowlists (`MCP_ALLOWED_HOSTS`, `MCP_ALLOWED_ORIGINS`); body cap enforced while streaming (`MCP_HTTP_MAX_BODY_BYTES`, 12 MiB); per-token rate limit (`MCP_RATE_LIMIT_PER_MIN`); concurrency cap (`MCP_HTTP_MAX_CONCURRENT`), held until the tool call settles even if the client disconnects; JSON-RPC batches rejected with `400`; `Cache-Control: no-store`, `nosniff`, no CORS; server timeouts.
 - **Audit log** per HTTP request on stderr: token id, JSON-RPC method, tool, status, outcome, latency. Never arguments, results or tokens.
 - **`mcp-standardnotes-token` CLI** (`npm run token`) to mint a 32-byte bearer token and its tokens-file entry.
+- **Pluggable credential store** (`SN_CREDENTIAL_STORE=keychain|encrypted-file`, default `keychain`, unchanged behaviour). `encrypted-file` stores the session encrypted with libsodium XChaCha20-Poly1305 (AAD binds format version, email and server URL) in a versioned envelope, written atomically with mode `0600`. Loading refuses wider permissions, symlinks, tampered files and AAD mismatches. Key from `SN_STORE_KEY_FILE`; rotate with `SN_STORE_OLD_KEY_FILE`. See [docs/credential-store.md](./docs/credential-store.md).
+- **Headless login**: `mcp-standardnotes-login --non-interactive` reads the password from `SN_PASSWORD_FILE` and an optional 2FA code from `SN_MFA_CODE_FILE` or stdin, and writes to the selected store. The server itself never receives the password.
+- `/readyz` answers `503 {"status":"relogin_required"}` once Standard Notes rejects the refresh token. One clear log line, no retry loop.
+
+### Changed
+
+- `keytar` is now an **optional** dependency, loaded only by the keychain store. Without it, the server and CLIs run with `SN_CREDENTIAL_STORE=encrypted-file`; selecting `keychain` gives a clear error.
+- `MCP_HTTP_MAX_CONCURRENT` now defaults to `4` (was `1`). Standard Notes work is serialised inside the shared client, so extra slots queue instead of returning `503`.
+- Every token refresh and sync-token update (including after writes) is persisted to the store. A failed persist is logged instead of failing the request.
+- **Deployment constraint: one replica** per account and session store. Serialisation is in-process only.
 
 ### Security
 
@@ -27,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New `SN_READ_ONLY=true` exposes only the read tools, and write handlers also refuse. New `SN_ALLOW_TAG_DELETE` (default `true`) can disable `tags_delete`.
 - `notes_update.text` now enforces the 10 MB limit in UTF-8 bytes. Sync-conflict errors no longer embed the server's encrypted item.
 - Supply chain: removed the upstream npm/MCP Registry publish workflow and `server.json`. GitHub Actions are pinned to commit SHAs with read-only default token permissions. Added CodeQL, dependency review, zizmor and gitleaks workflows. Upgraded `@modelcontextprotocol/sdk` (1.32.2), `undici` (7.30.2) and transitive dependencies to clear `npm audit` HIGH/CRITICAL findings.
+- **Serialised Standard Notes access (A2).** An in-process async mutex serialises full syncs, every write path and session persistence, and concurrent `401`s share one refresh call, so parallel requests can no longer race the rotating refresh token and lose the session.
+- Bumped `cross-spawn` to 7.1.2 (GHSA-ghv9-86vm-4v8m) to keep `npm audit` HIGH/CRITICAL clean.
 - Migrated `zod` 3 → 4 (4.6.7) to fix GHSA-mrhx-c7xc-m3w5 (memory exhaustion validating oversized constrained collections). Tool input schemas and limits are unchanged. zod 4's `.uuid()` is stricter and only accepts RFC 9562 variant UUIDs; Standard Notes generates v4 UUIDs, which comply.
 
 ### Changed

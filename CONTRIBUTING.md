@@ -30,8 +30,8 @@ npm run audit       # npm audit, fails on HIGH/CRITICAL
 
 Additional dev CLIs under `src/cli/`:
 
-- `npm run login` — interactive login, stores session in the OS keychain.
-- `npm run logout` — wipe the keychain entry (reads `SN_EMAIL` or `npm run logout -- <email>`).
+- `npm run login` — interactive login, stores the session in the selected store (OS keychain by default). `npm run login -- --non-interactive` for headless use (see `docs/credential-store.md`).
+- `npm run logout` — wipe the stored session (reads `SN_EMAIL` or `npm run logout -- <email>`).
 - `npm run dump-note -- <uuid-or-title>` — decrypt and print a note's raw content JSON + server item fields (useful when debugging payload compatibility with the official SN app).
 
 ## PR checklist
@@ -63,7 +63,9 @@ src/
     crypto.ts           # Thin wrapper over libsodium
     protocol004.ts      # Framing: root key derivation, items_key decryption, note/tag enc/dec
     http.ts             # fetch wrapper for /v2/login-params, /v2/login, /v1/items
-    session.ts          # Keychain persistence via keytar
+    session.ts          # Session persistence through the selected CredentialStore
+    store/              # keychain (optional keytar) and encrypted-file stores
+    concurrency.ts      # async mutex + single-flight refresh
     types.ts            # Note / NoteSummary / NoteType / Tag / TagSummary
   tools/
     notes.ts            # Notes MCP handlers + zod schemas
