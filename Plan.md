@@ -174,7 +174,7 @@ Each PR has its own branch from up-to-date `main`, its own PR, CI green includin
 ### PR 3 — Secure Kubernetes deployment (`feat/pr3-k8s`)
 
 **Image**
-- Multi-stage `Dockerfile`: `node:22-bookworm-slim` build → `gcr.io/distroless/nodejs22-debian12:nonroot` runtime, both **pinned by digest**.
+- Multi-stage `Dockerfile`: `node:22-bookworm-slim` build → `gcr.io/distroless/nodejs22-debian13:nonroot` runtime, both **pinned by digest**. (Changed from `debian12` during review: its latest `libssl3` still failed the Trivy HIGH/CRITICAL gate.)
 - `npm ci --omit=dev --omit=optional` (so no keytar or native build); only `dist/` and production `node_modules`; `dump-note` excluded.
 - UID 65532, no shell, `.dockerignore`; entrypoint `node dist/index.js` with `MCP_TRANSPORT=http`.
 

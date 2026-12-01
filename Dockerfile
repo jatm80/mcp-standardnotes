@@ -30,8 +30,9 @@ COPY package.json package-lock.json ./
 # container: the encrypted-file store is used instead).
 RUN npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
 
-# Distroless: no shell, no package manager, UID 65532.
-FROM gcr.io/distroless/nodejs22-debian12:nonroot@sha256:13593b7570658e8477de39e2f4a1dd25db2f836d68a0ba771251572d23bb4f8e
+# Distroless: no shell, no package manager, UID 65532. Debian 13: the debian12
+# variant still ships a libssl3 with fixable HIGH/CRITICAL CVEs.
+FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:c73ddeb03e1dc2d579aa111c83d6699c6b8b487e35c0c631d4a3a20229fc25ee
 LABEL org.opencontainers.image.source="https://github.com/jatm80/mcp-standardnotes" \
       org.opencontainers.image.description="MCP server for an end-to-end encrypted Standard Notes vault (Streamable HTTP)" \
       org.opencontainers.image.licenses="MIT"

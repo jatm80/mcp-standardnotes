@@ -47,7 +47,7 @@ Images are published to `ghcr.io/jatm80/mcp-standardnotes` from `main`
 (tag `main`), from release tags (`X.Y.Z`, `X.Y`) and as `sha-<commit>`, for
 `linux/amd64` and `linux/arm64`. Pull by digest in production.
 
-The image is distroless (`gcr.io/distroless/nodejs22-debian12:nonroot`): no
+The image is distroless (`gcr.io/distroless/nodejs22-debian13:nonroot`): no
 shell and no package manager. It contains `dist/` (without the `dump-note`
 debugging CLI), production `node_modules` (without the optional `keytar`) and
 `package.json`. Defaults: `MCP_TRANSPORT=http`, `MCP_HTTP_HOST=0.0.0.0`,
