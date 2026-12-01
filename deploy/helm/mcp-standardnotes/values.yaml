@@ -158,3 +158,52 @@ persistence:
   # -- The session file is a few KiB; many provisioners round up to 1Gi.
   size: 1Gi
   annotations: {}
+
+# -- Standard networking.k8s.io/v1 NetworkPolicies (works with Calico OSS; no
+# CNI-specific resources). Default deny for every pod of the release, then
+# ingress from the listed peers to port 8080 and egress to DNS and the
+# Standard Notes API. See docs/kubernetes.md.
+networkPolicy:
+  enabled: true
+  ingress:
+    # -- Peer for the ingress controller pods, used when ingress.enabled.
+    # Default: Traefik pods in any namespace (works for the Traefik Helm chart
+    # and k3s). Tighten namespaceSelector to the controller's namespace.
+    # Helm merges maps: set app.kubernetes.io/name to null when you replace
+    # the podSelector labels.
+    controller:
+      namespaceSelector: {}
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+    # -- Peer for the Gateway data-plane pods, used when httpRoute.enabled.
+    # Empty: same as controller.
+    gateway: {}
+    # -- More NetworkPolicyPeers allowed to call the server in-cluster
+    # (n8n, agents), e.g.
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: n8n
+    from: []
+  egress:
+    # -- Cluster DNS pods (UDP+TCP 53). Helm merges maps with your values:
+    # set a default label to null to drop it.
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    standardNotes:
+      # -- CIDRs of the Standard Notes API (TCP `port`). No default: the
+      # public api.standardnotes.com sits behind Cloudflare with changing IPs
+      # and NetworkPolicy cannot match hostnames. Set this, use
+      # `extra` for a self-hosted server or an egress proxy, or both. The
+      # render fails when neither is set.
+      cidrs: []
+      port: 443
+    # -- More NetworkPolicyEgressRules, verbatim (egress proxy, in-cluster
+    # Standard Notes, NodeLocal DNSCache at 169.254.20.10/32, ...).
+    extra: []

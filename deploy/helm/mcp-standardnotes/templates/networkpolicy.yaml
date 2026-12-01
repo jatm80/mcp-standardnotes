@@ -1,0 +1,98 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- if and (empty $np.egress.standardNotes.cidrs) (empty $np.egress.extra) }}
+{{- fail "networkPolicy.egress.standardNotes.cidrs or networkPolicy.egress.extra is required: the pods must reach the Standard Notes API. api.standardnotes.com is behind Cloudflare with changing IPs and standard NetworkPolicy cannot match FQDNs: list CIDRs, point to a self-hosted server or an egress proxy (see docs/kubernetes.md)" }}
+{{- end }}
+{{- $peers := list }}
+{{- if or .Values.ingress.enabled .Values.httpRoute.enabled }}
+{{- if empty $np.ingress.controller }}
+{{- fail "networkPolicy.ingress.controller is required when the Ingress or HTTPRoute is enabled: a NetworkPolicy peer selecting the ingress controller / Gateway data-plane pods" }}
+{{- end }}
+{{- end }}
+{{- if .Values.ingress.enabled }}
+{{- $peers = append $peers $np.ingress.controller }}
+{{- end }}
+{{- if .Values.httpRoute.enabled }}
+{{- $peers = append $peers (default $np.ingress.controller $np.ingress.gateway) }}
+{{- end }}
+{{- $peers = concat $peers $np.ingress.from | uniq }}
+# Default deny: every pod of the release (server and login Job) starts with
+# no ingress and no egress; the policies below add what is needed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mcp-standardnotes.fullname" . }}-default-deny
+  labels:
+    {{- include "mcp-standardnotes.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mcp-standardnotes.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# Egress: cluster DNS and the Standard Notes API only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mcp-standardnotes.fullname" . }}-egress
+  labels:
+    {{- include "mcp-standardnotes.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mcp-standardnotes.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- if $np.egress.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml $np.egress.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $np.egress.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- with $np.egress.standardNotes.cidrs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $np.egress.standardNotes.port }}
+    {{- end }}
+    {{- with $np.egress.extra }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- if $peers }}
+---
+# Ingress: only the listed peers, only to the MCP port. Kubelet probes come
+# from the node and are not affected (Calico allows host-to-local-pod
+# traffic).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "mcp-standardnotes.fullname" . }}-ingress
+  labels:
+    {{- include "mcp-standardnotes.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "mcp-standardnotes.serverSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- toYaml $peers | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 8080
+{{- end }}
+{{- end }}
