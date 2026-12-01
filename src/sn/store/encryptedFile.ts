@@ -218,6 +218,9 @@ export function createEncryptedFileStore(
   return {
     description: `encrypted file ${opts.path}`,
 
+    // The key file was read and checked when the store was opened.
+    async ready() {},
+
     async load(email) {
       const raw = await readPrivateFile(opts.path);
       if (raw === null) return null;

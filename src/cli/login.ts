@@ -104,6 +104,7 @@ async function main(): Promise<void> {
   const serverUrl = resolveServerUrl();
   // Fail on a misconfigured store before prompting or contacting SN.
   const store = await credentialStore();
+  await store.ready();
   const envEmail = process.env.SN_EMAIL;
   const email = envEmail ?? (await prompt("Email: "));
   if (!email) throw new Error("email is required");

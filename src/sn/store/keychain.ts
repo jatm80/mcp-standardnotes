@@ -42,6 +42,10 @@ export function createKeychainStore(opts: KeychainStoreOptions): CredentialStore
   return {
     description: "OS keychain",
 
+    async ready() {
+      await keytar();
+    },
+
     async load(email) {
       const raw = await (await keytar()).getPassword(opts.service, email);
       return raw ? parseStoredSession(raw) : null;

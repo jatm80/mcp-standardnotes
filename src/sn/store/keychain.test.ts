@@ -66,6 +66,18 @@ describe("keychain credential store", () => {
     await expect(store.delete("a@b.co")).rejects.toThrow(/SN_CREDENTIAL_STORE/);
   });
 
+  it("ready() fails fast when keytar cannot be loaded", async () => {
+    const broken = createKeychainStore({
+      service: "svc",
+      loadKeytar: () => loadKeytar(async () => {
+        throw new Error("Cannot find package 'keytar'");
+      }),
+    });
+    await expect(broken.ready()).rejects.toThrow(/SN_CREDENTIAL_STORE=encrypted-file/);
+    const ok = createKeychainStore({ service: "svc", loadKeytar: async () => fakeKeytar() });
+    await expect(ok.ready()).resolves.toBeUndefined();
+  });
+
   it("loads the real module lazily through dynamic import", async () => {
     vi.doMock("keytar", () => ({ default: fakeKeytar() }));
     try {

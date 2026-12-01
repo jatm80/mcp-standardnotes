@@ -19,6 +19,11 @@ export interface StoredSession {
 export interface CredentialStore {
   /** Human-readable name for CLI messages, e.g. "OS keychain". */
   readonly description: string;
+  /**
+   * Rejects if the backend cannot be used. Login calls it before
+   * authenticating so a broken store does not cost a rate-limited SN login.
+   */
+  ready(): Promise<void>;
   load(email: string): Promise<StoredSession | null>;
   save(email: string, session: StoredSession): Promise<void>;
   /** True when a stored session was removed. */

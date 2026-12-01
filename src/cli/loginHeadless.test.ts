@@ -107,6 +107,22 @@ afterEach(async () => {
 const noStdin = () => Promise.reject(new Error("stdin must not be read"));
 
 describe("nonInteractiveLogin", () => {
+  it("fails before contacting SN when the keychain store cannot load keytar", async () => {
+    process.env.SN_CREDENTIAL_STORE = "keychain";
+    vi.doMock("keytar", () => {
+      throw new Error("libsecret-1.so.0: cannot open shared object file");
+    });
+    try {
+      await expect(nonInteractiveLogin({ readStdinLine: noStdin })).rejects.toThrow(
+        /SN_CREDENTIAL_STORE=encrypted-file/,
+      );
+      expect(getLoginParamsMock).not.toHaveBeenCalled();
+      expect(loginMock).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("keytar");
+    }
+  });
+
   it("reads the password from SN_PASSWORD_FILE and stores the session in the selected store", async () => {
     const result = await nonInteractiveLogin({ readStdinLine: noStdin });
 

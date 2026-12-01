@@ -49,6 +49,7 @@ export async function nonInteractiveLogin(
   // Open the store first: a misconfigured store must not cost an SN auth
   // attempt (the server rate-limits them).
   const store = await credentialStore();
+  await store.ready();
 
   let password = await readSecretFile("SN_PASSWORD_FILE", passwordFile);
   if (!password) throw new Error("SN_PASSWORD_FILE is empty");
