@@ -1,20 +1,14 @@
-import keytar from "keytar";
+import { openCredentialStore, type CredentialStore } from "./store/index.js";
+import type { StoredSession } from "./store/types.js";
 
-const SERVICE = process.env.KEYCHAIN_SERVICE ?? "mcp-standardnotes";
+export type { StoredSession } from "./store/types.js";
 
-export interface StoredSession {
-  serverUrl: string;
-  email: string;
-  sessionPayload: {
-    access_token: string;
-    refresh_token: string;
-  };
-  /** Hex-encoded 32-byte root master key. Required for local decryption on resume. */
-  masterKeyHex: string;
-  keyParams: unknown;
-  /** Last sync_token from the server, used to incremental-sync on restart. */
-  syncToken?: string | null;
-  savedAt: string;
+/**
+ * The store selected by SN_CREDENTIAL_STORE. Opened per call so key files
+ * are read fresh and nothing about the selection is cached in memory.
+ */
+export function credentialStore(): Promise<CredentialStore> {
+  return openCredentialStore(process.env);
 }
 
 export async function saveSession(
@@ -22,22 +16,17 @@ export async function saveSession(
   session: StoredSession,
 ): Promise<void> {
   if (!email) throw new Error("email required");
-  await keytar.setPassword(SERVICE, email, JSON.stringify(session));
+  await (await credentialStore()).save(email, session);
 }
 
 export async function loadSession(
   email: string,
 ): Promise<StoredSession | null> {
   if (!email) throw new Error("email required");
-  const raw = await keytar.getPassword(SERVICE, email);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as StoredSession;
-  } catch {
-    throw new Error("Stored session is corrupt; run `npm run login` again.");
-  }
+  return (await credentialStore()).load(email);
 }
 
 export async function deleteSession(email: string): Promise<boolean> {
-  return keytar.deletePassword(SERVICE, email);
+  if (!email) throw new Error("email required");
+  return (await credentialStore()).delete(email);
 }
