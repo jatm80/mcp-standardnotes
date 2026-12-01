@@ -9,6 +9,7 @@ import { logger } from "../security/logger.js";
 import type { Policy } from "../security/policy.js";
 import { buildMcpServer } from "../server.js";
 import type { SnClient } from "../sn/client.js";
+import { ReloginRequiredError } from "../sn/errors.js";
 import type { AddressInfo } from "node:net";
 import type { HttpConfig } from "./config.js";
 import { RateLimiter } from "./rateLimit.js";
@@ -21,6 +22,8 @@ export interface HttpServerDeps {
   tokens: readonly TokenEntry[];
   /** The shared client, or undefined until its initial sync has finished. */
   getClient: () => SnClient | undefined;
+  /** True when startup stopped because the stored session needs a re-login. */
+  reloginRequired?: () => boolean;
 }
 
 function sendJson(
@@ -171,9 +174,10 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       }
       if (path === "/readyz") {
         const client = deps.getClient();
-        if (!client) sendJson(res, 503, { status: "starting" });
         // Liveness stays green: restarting cannot fix an expired session.
-        else if (client.needsRelogin()) sendJson(res, 503, { status: "relogin_required" });
+        if (deps.reloginRequired?.() || client?.needsRelogin()) {
+          sendJson(res, 503, { status: "relogin_required" });
+        } else if (!client) sendJson(res, 503, { status: "starting" });
         else sendJson(res, 200, { status: "ready" });
         return;
       }
@@ -283,7 +287,8 @@ export function createHttpServer(deps: HttpServerDeps): Server {
     }
     const client = deps.getClient();
     if (!client) {
-      sendJson(res, 503, { error: "starting" }, { "Retry-After": "5" });
+      if (deps.reloginRequired?.()) sendJson(res, 503, { error: "relogin required" });
+      else sendJson(res, 503, { error: "starting" }, { "Retry-After": "5" });
       return;
     }
     if (!isJson(req.headers["content-type"])) {
@@ -361,8 +366,10 @@ export interface StartHttpOptions {
 
 /**
  * Listens first so /healthz answers while the initial sync runs; /readyz and
- * /mcp turn on once `connect` resolves. `ready` rejects (and the server is
- * closed) if it fails.
+ * /mcp turn on once `connect` resolves. If the stored session needs a
+ * re-login, the server stays up but never ready (exiting would make the
+ * orchestrator restart it and retry SN auth in a loop) and `ready` resolves.
+ * On any other failure `ready` rejects and the server is closed.
  */
 export async function startHttpServer(opts: StartHttpOptions): Promise<{
   server: Server;
@@ -371,7 +378,14 @@ export async function startHttpServer(opts: StartHttpOptions): Promise<{
 }> {
   const { config, policy, tokens } = opts;
   let client: SnClient | undefined;
-  const server = createHttpServer({ config, policy, tokens, getClient: () => client });
+  let relogin = false;
+  const server = createHttpServer({
+    config,
+    policy,
+    tokens,
+    getClient: () => client,
+    reloginRequired: () => relogin,
+  });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(config.port, config.host, () => {
@@ -402,6 +416,14 @@ export async function startHttpServer(opts: StartHttpOptions): Promise<{
       logger.info("MCP StandardNotes ready on HTTP");
     },
     async (e: unknown) => {
+      if (e instanceof ReloginRequiredError) {
+        relogin = true;
+        logger.error(
+          "Startup stopped: re-login required. Serving /healthz only " +
+            "(/readyz 503) until `mcp-standardnotes-login` is run and the server restarted.",
+        );
+        return;
+      }
       await new Promise<void>((r) => server.close(() => r()));
       throw e;
     },

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../sn/client.js", () => ({ createClientFromSession: vi.fn() }));
 
 import { loadPolicy } from "../security/policy.js";
+import { ReloginRequiredError } from "../sn/errors.js";
 import type { SnClient } from "../sn/client.js";
 import type { HttpConfig } from "./config.js";
 import {
@@ -845,6 +846,32 @@ describe("startHttpServer", () => {
     }
     servers.push(started.server);
     expect(cap.lines.join("")).toMatch(/\[warn\].*non-loopback.*TLS/);
+  });
+
+  it("stays up, not ready, when the stored session needs a re-login (no restart loop)", async () => {
+    const cap = captureStderr();
+    let started: Awaited<ReturnType<typeof startHttpServer>>;
+    try {
+      started = await startHttpServer({
+        config: cfg("127.0.0.1"),
+        policy: loadPolicy({}),
+        tokens,
+        connect: async () => {
+          throw new ReloginRequiredError();
+        },
+      });
+      await started.ready;
+    } finally {
+      cap.restore();
+    }
+    servers.push(started.server);
+    expect(started.server.listening).toBe(true);
+    const s = { port: started.port, url: `http://127.0.0.1:${started.port}` };
+    expect((await send(s, { path: "/healthz" })).status).toBe(200);
+    const ready = await send(s, { path: "/readyz" });
+    expect(ready.status).toBe(503);
+    expect(JSON.parse(ready.body)).toEqual({ status: "relogin_required" });
+    expect(cap.lines.join("")).toMatch(/\[error\].*re-login required/i);
   });
 
   it("closes the server and rejects when the client cannot connect", async () => {

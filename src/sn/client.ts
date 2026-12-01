@@ -36,6 +36,7 @@ import type {
 } from "./types.js";
 import { fromHex, toHex } from "./crypto.js";
 import { Mutex, SingleFlight } from "./concurrency.js";
+import { ReloginRequiredError } from "./errors.js";
 
 export interface SnClient {
   listNotes(opts: {
@@ -334,13 +335,6 @@ function isAuthRejection(err: unknown): boolean {
   );
 }
 
-function reloginRequiredError(): Error {
-  return new Error(
-    "Standard Notes session expired: re-login required " +
-      "(run `mcp-standardnotes-login`, then restart the server).",
-  );
-}
-
 /** Rotates the session tokens once, however many callers saw a 401. */
 async function refreshTokens(state: ClientState, rejected: string): Promise<void> {
   // Another caller already rotated the token while this request was in flight.
@@ -361,7 +355,7 @@ async function refreshTokens(state: ClientState, rejected: string): Promise<void
           "Standard Notes refresh token expired or was revoked: re-login required. " +
             "Run `mcp-standardnotes-login` (or `npm run login`) and restart; not retrying.",
         );
-        throw reloginRequiredError();
+        throw new ReloginRequiredError();
       }
       throw new Error(
         "Session refresh failed; will retry on the next request. " +
@@ -379,7 +373,7 @@ async function callSync(
   state: ClientState,
   params: Parameters<typeof http.sync>[1],
 ): Promise<http.SyncResponse> {
-  if (state.reloginRequired) throw reloginRequiredError();
+  if (state.reloginRequired) throw new ReloginRequiredError();
   const token = state.authToken;
   try {
     return await http.sync({ serverUrl: state.serverUrl, authToken: token }, params);

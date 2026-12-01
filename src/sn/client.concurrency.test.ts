@@ -50,6 +50,7 @@ vi.mock("./protocol004.js", async () => {
 
 import { SnApiError } from "./http.js";
 import { createClientFromSession } from "./client.js";
+import { ReloginRequiredError } from "./errors.js";
 
 const ITEMS_KEY = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const NOTE = "11111111-1111-4111-8111-111111111111";
@@ -258,5 +259,21 @@ describe("refresh token expiry", () => {
     expect(c.needsRelogin()).toBe(false);
     await expect(c.sync()).resolves.toBeTruthy();
     expect(refreshMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails startup with a typed ReloginRequiredError when the stored refresh token is dead", async () => {
+    notesByUuid.clear();
+    expiredAccessToken();
+    refreshMock.mockRejectedValue(
+      new SnApiError("invalid", "invalid-refresh-token", 401, undefined),
+    );
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      await expect(
+        createClientFromSession({ serverUrl: "https://api.standardnotes.com", email: "a@b.co" }),
+      ).rejects.toBeInstanceOf(ReloginRequiredError);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 });
