@@ -10,6 +10,9 @@ combination of values fails `helm install`/`helm template` as a whole.
 {{- if not .Values.sn.email }}
 {{- fail "sn.email is required: the Standard Notes account email" }}
 {{- end }}
+{{- if and .Values.ingress.enabled .Values.httpRoute.enabled }}
+{{- fail "ingress.enabled and httpRoute.enabled are mutually exclusive: expose the server through one of them only" }}
+{{- end }}
 {{- if not .Values.existingSecret }}
 {{- fail "existingSecret is required: a Secret holding the tokens file and the store key (see docs/kubernetes.md)" }}
 {{- end }}

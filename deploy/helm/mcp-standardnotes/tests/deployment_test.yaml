@@ -323,3 +323,17 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: MCP_ALLOWED_HOSTS}
           any: true
+  - it: refuses to expose the server through both an Ingress and an HTTPRoute
+    set:
+      ingress.enabled: true
+      ingress.hosts: [notes.example.com]
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com]
+      httpRoute.enabled: true
+      httpRoute.parentRefs:
+        - name: gw
+      httpRoute.hostnames: [notes.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: "ingress.enabled and httpRoute.enabled are mutually exclusive"

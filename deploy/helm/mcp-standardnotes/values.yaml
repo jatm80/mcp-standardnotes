@@ -85,11 +85,37 @@ service:
 # -- Cluster DNS domain, used for the in-cluster Service names above.
 clusterDomain: cluster.local
 
+# -- Standard networking.k8s.io/v1 Ingress, controller-agnostic. Only /mcp
+# (Exact) is routed. TLS is required: the render fails without it, or when a
+# host is missing from ingress.tls. Do not enable together with httpRoute.
 ingress:
   enabled: false
+  # -- IngressClass, e.g. traefik, or a private/internal class.
+  className: ""
+  # -- Passed through verbatim. Traefik example:
+  #   traefik.ingress.kubernetes.io/router.entrypoints: websecure
+  #   traefik.ingress.kubernetes.io/router.tls: "true"
+  # ingress-nginx needs a body limit of at least http.maxBodyBytes:
+  #   nginx.ingress.kubernetes.io/proxy-body-size: "12m"
+  annotations: {}
+  # -- Hostnames, e.g. [notes.example.com]. Added to MCP_ALLOWED_HOSTS.
+  hosts: []
+  # -- e.g. [{secretName: notes-tls, hosts: [notes.example.com]}]
+  tls: []
 
+# -- Gateway API HTTPRoute (gateway.networking.k8s.io/v1), an alternative to
+# the Ingress, using core fields only (Traefik, Cilium, Envoy Gateway, Istio,
+# ...). One rule: Exact /mcp to the Service. TLS is configured on the
+# Gateway: reference an HTTPS listener. parentRefs and hostnames are required
+# when enabled. Do not enable together with ingress.
 httpRoute:
   enabled: false
+  # -- e.g. [{name: internal-gateway, namespace: gateway-system, sectionName: https}]
+  parentRefs: []
+  # -- e.g. [notes.example.com]. Added to MCP_ALLOWED_HOSTS.
+  hostnames: []
+  annotations: {}
+  labels: {}
 
 # -- Server container resources. The decrypted vault is cached in memory:
 # raise the memory limit for large vaults.
