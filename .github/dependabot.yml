@@ -37,3 +37,10 @@ updates:
       interval: monthly
     cooldown:
       default-days: 7
+  # Base images in the Dockerfile are pinned by digest; bump them monthly.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7

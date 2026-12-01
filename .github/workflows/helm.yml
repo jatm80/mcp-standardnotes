@@ -1,0 +1,63 @@
+name: Helm chart
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/helm/**"
+      - "scripts/install-helm-tools.sh"
+      - ".github/workflows/helm.yml"
+  pull_request:
+    paths:
+      - "deploy/helm/**"
+      - "scripts/install-helm-tools.sh"
+      - ".github/workflows/helm.yml"
+
+permissions:
+  contents: read
+
+env:
+  CHART: deploy/helm/mcp-standardnotes
+  KUBERNETES_VERSION: "1.34.0"
+  # datreeio/CRDs-catalog pinned to a commit, for the HTTPRoute schema.
+  CRDS_CATALOG: https://raw.githubusercontent.com/datreeio/CRDs-catalog/b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.x"
+          cache: false
+      # Pinned helm, helm-unittest and kubeconform, built with `go install`
+      # (checksum-verified against the Go checksum database).
+      - name: Install chart tooling
+        run: |
+          scripts/install-helm-tools.sh "$RUNNER_TEMP/helm-tools"
+          echo "$RUNNER_TEMP/helm-tools/bin" >> "$GITHUB_PATH"
+      - name: helm lint
+        run: |
+          for values in "$CHART"/ci/*-values.yaml; do
+            helm lint --strict "$CHART" -f "$values"
+          done
+      - name: helm-unittest
+        env:
+          HELM_PLUGINS: ${{ runner.temp }}/helm-tools/helm-plugins
+        run: helm unittest "$CHART"
+      - name: kubeconform
+        run: |
+          for values in "$CHART"/ci/*-values.yaml; do
+            echo "::group::$values"
+            helm template ci "$CHART" -f "$values" \
+              | kubeconform -strict -summary \
+                  -kubernetes-version "$KUBERNETES_VERSION" \
+                  -schema-location default \
+                  -schema-location "$CRDS_CATALOG/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
+            echo "::endgroup::"
+          done
