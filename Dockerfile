@@ -3,19 +3,14 @@
 # mcp-standardnotes container image: Streamable HTTP mode with the
 # encrypted-file credential store. See docs/kubernetes.md.
 #
-# Both base images are pinned by digest (multi-arch index digests). Bump them
-# together with the tag in the comment.
-
-# node:22-bookworm-slim
-ARG BUILD_IMAGE=node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-# gcr.io/distroless/nodejs22-debian12:nonroot (no shell, no package manager, UID 65532)
-ARG RUNTIME_IMAGE=gcr.io/distroless/nodejs22-debian12:nonroot@sha256:13593b7570658e8477de39e2f4a1dd25db2f836d68a0ba771251572d23bb4f8e
+# Both base images are pinned by digest (multi-arch index digests) directly in
+# the FROM lines, where Dependabot can bump them.
 
 # The output is plain JavaScript (no native modules once keytar is left out),
 # so both Node stages run on the build platform and the result is copied into
 # each target platform's runtime image.
 
-FROM --platform=$BUILDPLATFORM ${BUILD_IMAGE} AS build
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 # Only tsc is needed: no dependency install scripts run.
@@ -28,14 +23,15 @@ RUN npm run build \
  && rm -f dist/cli/dump-note.* \
  && find dist -name '*.map' -delete
 
-FROM --platform=$BUILDPLATFORM ${BUILD_IMAGE} AS deps
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS deps
 WORKDIR /src
 COPY package.json package-lock.json ./
 # Production dependencies only; --omit=optional drops keytar (no keychain in a
 # container: the encrypted-file store is used instead).
 RUN npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
 
-FROM ${RUNTIME_IMAGE}
+# Distroless: no shell, no package manager, UID 65532.
+FROM gcr.io/distroless/nodejs22-debian12:nonroot@sha256:13593b7570658e8477de39e2f4a1dd25db2f836d68a0ba771251572d23bb4f8e
 LABEL org.opencontainers.image.source="https://github.com/jatm80/mcp-standardnotes" \
       org.opencontainers.image.description="MCP server for an end-to-end encrypted Standard Notes vault (Streamable HTTP)" \
       org.opencontainers.image.licenses="MIT"
