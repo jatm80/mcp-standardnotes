@@ -1,0 +1,82 @@
+{{- if .Values.loginJob.enabled }}
+{{- if not .Values.loginJob.existingSecret }}
+{{- fail "loginJob.existingSecret is required when loginJob.enabled is true: a temporary Secret holding the Standard Notes password (delete it after the login)" }}
+{{- end }}
+{{- $loginDir := "/run/secrets/sn-login" }}
+# One-shot headless login (`login --non-interactive`). It writes the session
+# to the same encrypted-file store on the PVC, then the server is restarted to
+# pick it up. Disable it again after use (see docs/kubernetes.md).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "mcp-standardnotes.fullname" . }}-login
+  labels:
+    {{- include "mcp-standardnotes.labels" . | nindent 4 }}
+    app.kubernetes.io/component: login
+spec:
+  # Standard Notes rate-limits authentication: never retry automatically.
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.loginJob.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.loginJob.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "mcp-standardnotes.labels" . | nindent 8 }}
+        app.kubernetes.io/component: login
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "mcp-standardnotes.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "mcp-standardnotes.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The session volume is ReadWriteOnce: run next to the server pod so
+      # both can mount it.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "mcp-standardnotes.serverSelectorLabels" . | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: login
+          image: {{ include "mcp-standardnotes.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "mcp-standardnotes.containerSecurityContext" . | nindent 12 }}
+          args: [dist/cli/login.js, --non-interactive]
+          env:
+            {{- include "mcp-standardnotes.snEnv" . | nindent 12 }}
+            {{- include "mcp-standardnotes.storeEnv" . | nindent 12 }}
+            - name: SN_PASSWORD_FILE
+              value: {{ $loginDir }}/password
+            {{- with .Values.loginJob.mfaCodeKey }}
+            - name: SN_MFA_CODE_FILE
+              value: {{ $loginDir }}/{{ . }}
+            {{- end }}
+          volumeMounts:
+            {{- include "mcp-standardnotes.volumeMounts" . | nindent 12 }}
+            - name: login
+              mountPath: {{ $loginDir }}
+              readOnly: true
+          resources:
+            {{- toYaml .Values.loginJob.resources | nindent 12 }}
+      volumes:
+        {{- include "mcp-standardnotes.volumes" (dict "root" . "tokens" false) | nindent 8 }}
+        - name: login
+          secret:
+            secretName: {{ .Values.loginJob.existingSecret }}
+            defaultMode: 288 # 0440
+            items:
+              - key: {{ .Values.loginJob.passwordKey }}
+                path: password
+              {{- with .Values.loginJob.mfaCodeKey }}
+              - key: {{ . }}
+                path: {{ . }}
+              {{- end }}
+{{- end }}

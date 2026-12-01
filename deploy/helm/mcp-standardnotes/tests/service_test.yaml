@@ -1,0 +1,33 @@
+suite: service
+templates:
+  - service.yaml
+values:
+  - values/base.yaml
+tests:
+  - it: exposes the server through a ClusterIP Service only
+    asserts:
+      - isKind:
+          of: Service
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.ports
+          value:
+            - name: http
+              port: 8080
+              targetPort: http
+              protocol: TCP
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: mcp-standardnotes
+            app.kubernetes.io/instance: RELEASE-NAME
+            app.kubernetes.io/component: server
+  - it: allows a different Service port
+    set:
+      service.port: 80
+    asserts:
+      - equal:
+          path: spec.ports[0].port
+          value: 80

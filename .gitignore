@@ -9,3 +9,4 @@ coverage/
 
 # Personal drafts / problem descriptions (never pushed)
 intakes/
+.tools/

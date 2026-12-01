@@ -1,0 +1,48 @@
+{{- if .Values.ingress.enabled }}
+{{- if not .Values.ingress.hosts }}
+{{- fail "ingress.hosts is required when ingress.enabled is true" }}
+{{- end }}
+{{- if not .Values.ingress.tls }}
+{{- fail "ingress.tls is required when ingress.enabled is true: the process does not speak TLS, so the Ingress must terminate it" }}
+{{- end }}
+{{- $tlsHosts := list }}
+{{- range .Values.ingress.tls }}
+{{- $tlsHosts = concat $tlsHosts (default (list) .hosts) }}
+{{- end }}
+{{- range .Values.ingress.hosts }}
+{{- if not (has . $tlsHosts) }}
+{{- fail (printf "ingress host %s is not listed in ingress.tls[].hosts: every host must be served over TLS" .) }}
+{{- end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "mcp-standardnotes.fullname" . }}
+  labels:
+    {{- include "mcp-standardnotes.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  tls:
+    {{- toYaml .Values.ingress.tls | nindent 4 }}
+  rules:
+    {{- range .Values.ingress.hosts }}
+    - host: {{ . | quote }}
+      http:
+        # Only the MCP endpoint is published; /healthz and /readyz stay
+        # inside the cluster for the kubelet.
+        paths:
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "mcp-standardnotes.fullname" $ }}
+                port:
+                  name: http
+    {{- end }}
+{{- end }}

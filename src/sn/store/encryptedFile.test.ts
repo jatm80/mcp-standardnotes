@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomBytes } from "../crypto.js";
+import { ReloginRequiredError } from "../errors.js";
 import { createEncryptedFileStore, readStoreKeyFile } from "./encryptedFile.js";
 import type { StoredSession } from "./types.js";
 
@@ -117,6 +118,13 @@ describe("encrypted-file credential store", () => {
     it("when it belongs to another account (AAD binds the email)", async () => {
       const { store } = await saved();
       await expect(store.load("other@b.co")).rejects.toThrow(UNAUTH);
+    });
+
+    // The server must stay up (not ready) so an operator can log in again and
+    // overwrite the file, instead of crash-looping on startup.
+    it("as a re-login-required error", async () => {
+      const { store } = await saved();
+      await expect(store.load("other@b.co")).rejects.toBeInstanceOf(ReloginRequiredError);
     });
 
     it("when it belongs to another server (AAD binds the server URL)", async () => {

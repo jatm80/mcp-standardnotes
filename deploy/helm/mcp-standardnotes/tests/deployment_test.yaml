@@ -1,0 +1,339 @@
+suite: deployment
+templates:
+  - deployment.yaml
+values:
+  - values/base.yaml
+tests:
+  - it: runs exactly one replica with the Recreate strategy
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+  - it: refuses more than one replica (in-process serialisation, rotating refresh tokens)
+    set:
+      replicaCount: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: "replicaCount must be 0 or 1"
+  - it: can be scaled to zero through values
+    set:
+      replicaCount: 0
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 0
+  - it: requires the account email
+    set:
+      sn.email: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "sn.email is required"
+  - it: requires an existing Secret (the chart never renders secret values)
+    set:
+      existingSecret: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "existingSecret is required"
+  - it: does not mount a service account token
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-mcp-standardnotes
+      - equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+  - it: runs the pod as the distroless nonroot user with RuntimeDefault seccomp
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+  - it: hardens the container (read-only root, no privilege escalation, no capabilities)
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+  - it: uses the GHCR image tagged with the chart appVersion by default
+    chart:
+      appVersion: 9.9.9
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/jatm80/mcp-standardnotes:9.9.9
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
+  - it: prefers an image digest over the tag
+    set:
+      image.tag: "1.2.3"
+      image.digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/jatm80/mcp-standardnotes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  - it: renders imagePullSecrets when set
+    set:
+      imagePullSecrets:
+        - name: regcred
+    asserts:
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value:
+            - name: regcred
+  - it: exposes the HTTP port and probes /healthz (liveness) and /readyz (readiness)
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value:
+            path: /healthz
+            port: http
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value:
+            path: /readyz
+            port: http
+  - it: sets resource requests and limits
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+  - it: mounts a size-limited /tmp, the session volume and the secrets read-only
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi
+            - name: data
+              persistentVolumeClaim:
+                claimName: RELEASE-NAME-mcp-standardnotes
+            - name: secrets
+              secret:
+                secretName: mcp-standardnotes-secrets
+                defaultMode: 288 # 0440
+                items:
+                  - key: tokens.json
+                    path: tokens.json
+                  - key: store.key
+                    path: store.key
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /data
+            - name: secrets
+              mountPath: /run/secrets/mcp-standardnotes
+              readOnly: true
+  - it: uses an existing claim when persistence.existingClaim is set
+    set:
+      persistence.existingClaim: my-claim
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: data
+            persistentVolumeClaim:
+              claimName: my-claim
+  - it: mounts the previous store key during a key rotation
+    set:
+      secretKeys.storeOldKey: store.old.key
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes[2].secret.items
+          content:
+            key: store.old.key
+            path: store.old.key
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SN_STORE_OLD_KEY_FILE
+            value: /run/secrets/mcp-standardnotes/store.old.key
+  - it: serves Streamable HTTP on all pod interfaces with the mounted tokens file
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_TRANSPORT, value: http}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_HTTP_HOST, value: 0.0.0.0}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_HTTP_PORT, value: "8080"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_AUTH_TOKENS_FILE, value: /run/secrets/mcp-standardnotes/tokens.json}
+  - it: passes the account email and the server URL
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_EMAIL, value: user@example.com}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_SERVER_URL, value: https://api.standardnotes.com}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_ALLOWED_HOSTS, value: ""}
+          any: true
+  - it: passes self-hosted server settings and certificate pins
+    set:
+      sn.serverUrl: https://notes-api.example.com
+      sn.allowedHosts: [notes-api.example.com]
+      sn.certFingerprints: [aa11, bb22]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_SERVER_URL, value: https://notes-api.example.com}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_ALLOWED_HOSTS, value: notes-api.example.com}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_CERT_FINGERPRINT, value: "aa11,bb22"}
+  - it: renders a safe tool policy by default (no purges, no tag deletion)
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_READ_ONLY, value: "false"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_ALLOW_PERMANENT_DELETE, value: "false"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_ALLOW_TAG_DELETE, value: "false"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_HIDE_PROTECTED, value: "false"}
+  - it: passes policy overrides through
+    set:
+      policy.readOnly: true
+      policy.allowPermanentDelete: true
+      policy.allowTagDelete: true
+      policy.hideProtected: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_READ_ONLY, value: "true"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_ALLOW_PERMANENT_DELETE, value: "true"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_ALLOW_TAG_DELETE, value: "true"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_HIDE_PROTECTED, value: "true"}
+  - it: passes the HTTP limits
+    set:
+      http.maxConcurrent: 2
+      http.rateLimitPerMin: 30
+      http.maxBodyBytes: 1048576
+      http.allowedOrigins: [https://n8n.example.com]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_HTTP_MAX_CONCURRENT, value: "2"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_RATE_LIMIT_PER_MIN, value: "30"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_HTTP_MAX_BODY_BYTES, value: "1048576"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_ALLOWED_ORIGINS, value: https://n8n.example.com}
+  - it: accepts the in-cluster Service names as Host by default
+    release:
+      namespace: tools
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MCP_ALLOWED_HOSTS
+            value: RELEASE-NAME-mcp-standardnotes,RELEASE-NAME-mcp-standardnotes.tools,RELEASE-NAME-mcp-standardnotes.tools.svc,RELEASE-NAME-mcp-standardnotes.tools.svc.cluster.local
+  - it: derives MCP_ALLOWED_HOSTS from the Ingress hosts
+    release:
+      namespace: tools
+    set:
+      http.allowServiceHosts: false
+      ingress.enabled: true
+      ingress.hosts: [notes.example.com, mcp.example.com]
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com, mcp.example.com]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_ALLOWED_HOSTS, value: "notes.example.com,mcp.example.com"}
+  - it: derives MCP_ALLOWED_HOSTS from the HTTPRoute hostnames, plus extra hosts
+    set:
+      http.allowServiceHosts: false
+      http.extraAllowedHosts: [mcp.lan:8443]
+      httpRoute.enabled: true
+      httpRoute.parentRefs:
+        - name: gw
+      httpRoute.hostnames: [notes.example.com]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_ALLOWED_HOSTS, value: "notes.example.com,mcp.lan:8443"}
+  - it: leaves MCP_ALLOWED_HOSTS to the application default when nothing is listed
+    set:
+      http.allowServiceHosts: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MCP_ALLOWED_HOSTS}
+          any: true
+  - it: refuses to expose the server through both an Ingress and an HTTPRoute
+    set:
+      ingress.enabled: true
+      ingress.hosts: [notes.example.com]
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com]
+      httpRoute.enabled: true
+      httpRoute.parentRefs:
+        - name: gw
+      httpRoute.hostnames: [notes.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: "ingress.enabled and httpRoute.enabled are mutually exclusive"

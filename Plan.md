@@ -174,7 +174,7 @@ Each PR has its own branch from up-to-date `main`, its own PR, CI green includin
 ### PR 3 — Secure Kubernetes deployment (`feat/pr3-k8s`)
 
 **Image**
-- Multi-stage `Dockerfile`: `node:22-bookworm-slim` build → `gcr.io/distroless/nodejs22-debian12:nonroot` runtime, both **pinned by digest**.
+- Multi-stage `Dockerfile`: `node:22-bookworm-slim` build → `gcr.io/distroless/nodejs22-debian13:nonroot` runtime, both **pinned by digest**. (Changed from `debian12` during review: its latest `libssl3` still failed the Trivy HIGH/CRITICAL gate.)
 - `npm ci --omit=dev --omit=optional` (so no keytar or native build); only `dist/` and production `node_modules`; `dump-note` excluded.
 - UID 65532, no shell, `.dockerignore`; entrypoint `node dist/index.js` with `MCP_TRANSPORT=http`.
 
@@ -209,10 +209,14 @@ Each PR has its own branch from up-to-date `main`, its own PR, CI green includin
   - default-deny ingress and egress;
   - ingress only from configured namespace/pod selectors (Hermes, n8n, ingress controller);
   - egress only to kube-dns (53/UDP+TCP) and TCP 443 to the SN endpoint.
-  - Standard NetworkPolicy cannot match FQDNs, and `api.standardnotes.com` is behind Cloudflare with changing IPs. The chart therefore ships an optional **`CiliumNetworkPolicy` with `toFQDNs`** (or an egress-proxy mode) plus an `ipBlock` fallback for self-hosted servers (see Q4).
-- Validated with `helm lint`, `kubeconform` and chart-testing in `kind`.
+  - Standard NetworkPolicy cannot match FQDNs, and `api.standardnotes.com` is behind Cloudflare with changing IPs. ~~The chart therefore ships an optional **`CiliumNetworkPolicy` with `toFQDNs`** (or an egress-proxy mode) plus an `ipBlock` fallback for self-hosted servers (see Q4).~~
+  - **Decided (Q4): the cluster CNI is Calico, so no `CiliumNetworkPolicy` ships.** Only standard `networking.k8s.io/v1` NetworkPolicy is used (Calico OSS has no FQDN rules): egress to configurable `ipBlock` CIDRs on TCP 443 plus verbatim extra rules (in-cluster self-hosted SN, a transparent egress gateway). No public CIDR is baked in; the render fails until SN egress is configured. The server does not honour `HTTPS_PROXY`, so a forward egress proxy is not an option (documented in `docs/kubernetes.md`).
+- **Headless login (Q2, decided):** `kubectl exec -it <pod> -- /nodejs/bin/node dist/cli/login.js` is the primary path; the chart also has an optional login `Job` (`loginJob.enabled: false` by default) running `login --non-interactive` from a temporary user-supplied Secret, `backoffLimit: 0`, `ttlSecondsAfterFinished`, co-scheduled with the server pod for the `ReadWriteOnce` volume. HTTP mode now stays up as `relogin_required` when no session exists yet, so a fresh pod waits for the login instead of crash-looping.
+- Validated statically with `helm lint`, helm-unittest and `kubeconform` (including the `HTTPRoute` schema). ~~chart-testing in `kind`~~ (dropped, see below).
 
-**Runtime network validation**
+> **Scope change (maintainer decision):** runtime / end-to-end validation is **out of scope** for PR 3: no `kind` cluster, no chart-testing install, no self-hosted Standard Notes in CI, no manual capture against the SN cloud and no `docs/k8s-validation.md`. The section below is kept for reference only.
+
+**Runtime network validation** *(dropped from scope)*
 - **Automated (CI)**: `kind` cluster plus a **self-hosted Standard Notes server** (docker-compose / standalone image) and a throwaway account created by the test itself. End-to-end: login Job → server → MCP client over HTTP → CRUD. Then assert that egress outside the SN Service is blocked (an in-pod connect attempt to a non-allowed host must fail).
 - **Manual (once, documented)**: a **disposable account on the official SN cloud**, created by the maintainer. Its credentials are typed into `kubectl exec` and never committed or put in CI. Traffic is captured (Hubble flow logs or `tcpdump` in the pod's netns) to confirm that only DNS and the SN endpoint are contacted. Results are recorded in `docs/k8s-validation.md`. The account is deleted afterwards.
 
@@ -235,9 +239,11 @@ Each PR has its own branch from up-to-date `main`, its own PR, CI green includin
 ## 8. Open questions for the reviewer
 
 1. **Policy change (§4)**: approve lifting the "stdio only" rule as described?
-2. **Headless login flow**: interactive `kubectl exec` (works with MFA, recommended) or a Job with a temporary password Secret? Does the account use MFA?
+2. ~~**Headless login flow**: interactive `kubectl exec` (works with MFA, recommended) or a Job with a temporary password Secret? Does the account use MFA?~~
+   **Decided:** interactive `kubectl exec` (`/nodejs/bin/node dist/cli/login.js`; the distroless image has no shell) is the primary, documented path. The chart also ships an optional login `Job`, disabled by default, that runs `login --non-interactive` with `SN_PASSWORD_FILE` (and optional `SN_MFA_CODE_FILE`) from a temporary user-supplied Secret, with no retries; the Secret is deleted and the Deployment restarted afterwards.
 3. **`tags_delete`** has no trash state. Should it require an opt-in flag like permanent note deletion (default off in HTTP mode)?
-4. **Cluster CNI**: is Cilium (FQDN egress policies) available, or should the chart rely on an egress proxy or `ipBlock`?
+4. ~~**Cluster CNI**: is Cilium (FQDN egress policies) available, or should the chart rely on an egress proxy or `ipBlock`?~~
+   **Decided:** the CNI is **Calico**. The chart uses standard `networking.k8s.io/v1` NetworkPolicy only (default deny, ingress from configurable selectors, egress to kube-dns and `ipBlock` CIDRs on 443, plus extra rules). No `CiliumNetworkPolicy`.
 5. **`server.json` / npm metadata**: remove entirely (fork is not published to npm or the MCP Registry), or keep for upstream-merge friendliness?
 6. ~~**Ingress**: will remote clients (e.g. Claude Code on a laptop) reach the server through a public Ingress, or only in-cluster or over a VPN/mesh?~~
    **Decided:** remote clients connect through a Kubernetes Ingress. The chart stays **controller-agnostic** because the repository is public: users set their own `ingressClassName` and annotations. It must work out of the box with **Traefik**, and must also support the Gateway API (`HTTPRoute`) as an alternative to `Ingress`. The maintainer's own deployment uses a private Ingress, but no private or environment-specific values are committed.

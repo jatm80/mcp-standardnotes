@@ -1,0 +1,88 @@
+suite: ingress
+templates:
+  - ingress.yaml
+values:
+  - values/base.yaml
+tests:
+  - it: is off by default
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: routes only /mcp (Exact) for each host to the Service, with TLS
+    set:
+      ingress.enabled: true
+      ingress.className: traefik
+      ingress.annotations:
+        traefik.ingress.kubernetes.io/router.entrypoints: websecure
+        traefik.ingress.kubernetes.io/router.tls: "true"
+      ingress.hosts: [notes.example.com]
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com]
+    asserts:
+      - isKind:
+          of: Ingress
+      - isAPIVersion:
+          of: networking.k8s.io/v1
+      - equal:
+          path: spec.ingressClassName
+          value: traefik
+      - equal:
+          path: metadata.annotations
+          value:
+            traefik.ingress.kubernetes.io/router.entrypoints: websecure
+            traefik.ingress.kubernetes.io/router.tls: "true"
+      - equal:
+          path: spec.tls
+          value:
+            - secretName: notes-tls
+              hosts: [notes.example.com]
+      - equal:
+          path: spec.rules
+          value:
+            - host: notes.example.com
+              http:
+                paths:
+                  - path: /mcp
+                    pathType: Exact
+                    backend:
+                      service:
+                        name: RELEASE-NAME-mcp-standardnotes
+                        port:
+                          name: http
+  - it: omits ingressClassName when no class is given
+    set:
+      ingress.enabled: true
+      ingress.hosts: [notes.example.com]
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com]
+    asserts:
+      - notExists:
+          path: spec.ingressClassName
+  - it: fails without TLS
+    set:
+      ingress.enabled: true
+      ingress.hosts: [notes.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: "ingress.tls is required"
+  - it: fails without hosts
+    set:
+      ingress.enabled: true
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: "ingress.hosts is required"
+  - it: fails when a host is not covered by a TLS entry
+    set:
+      ingress.enabled: true
+      ingress.hosts: [notes.example.com, other.example.com]
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: "other.example.com is not listed in ingress.tls"

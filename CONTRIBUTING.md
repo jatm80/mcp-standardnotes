@@ -34,6 +34,18 @@ Additional dev CLIs under `src/cli/`:
 - `npm run logout` — wipe the stored session (reads `SN_EMAIL` or `npm run logout -- <email>`).
 - `npm run dump-note -- <uuid-or-title>` — decrypt and print a note's raw content JSON + server item fields (useful when debugging payload compatibility with the official SN app).
 
+### Container image and Helm chart
+
+```bash
+docker build -t mcp-standardnotes:local .
+scripts/install-helm-tools.sh .tools   # pinned helm, helm-unittest, kubeconform; needs Go
+export PATH="$PWD/.tools/bin:$PATH" HELM_PLUGINS="$PWD/.tools/helm-plugins"
+helm unittest deploy/helm/mcp-standardnotes
+helm lint --strict deploy/helm/mcp-standardnotes -f deploy/helm/mcp-standardnotes/ci/default-values.yaml
+```
+
+Chart changes are test-first: add a case to `deploy/helm/mcp-standardnotes/tests/` that fails, then change the template. CI also runs `kubeconform` over every `ci/*-values.yaml` (see `.github/workflows/helm.yml`).
+
 ## PR checklist
 
 Before opening a PR:

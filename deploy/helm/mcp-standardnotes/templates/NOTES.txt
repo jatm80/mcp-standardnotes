@@ -1,0 +1,33 @@
+mcp-standardnotes {{ .Chart.AppVersion }} is installed as {{ include "mcp-standardnotes.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+The server resumes a stored Standard Notes session and never logs in by
+itself. Until a session exists, /readyz answers 503 relogin_required.
+
+1. Log in once (interactive, works with 2FA; the image has no shell):
+
+   kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "mcp-standardnotes.fullname" . }} -- /nodejs/bin/node dist/cli/login.js
+
+2. Restart the server so it loads the session:
+
+   kubectl -n {{ .Release.Namespace }} rollout restart deploy/{{ include "mcp-standardnotes.fullname" . }}
+
+{{- if .Values.loginJob.enabled }}
+
+The login Job is enabled. Once it has completed:
+   kubectl -n {{ .Release.Namespace }} logs job/{{ include "mcp-standardnotes.fullname" . }}-login
+   kubectl -n {{ .Release.Namespace }} delete secret {{ .Values.loginJob.existingSecret }}
+then upgrade with loginJob.enabled=false and restart the Deployment (step 2).
+{{- end }}
+{{- if .Values.ingress.enabled }}
+
+MCP endpoint: {{ range .Values.ingress.hosts }}https://{{ . }}/mcp {{ end }}
+{{- else if .Values.httpRoute.enabled }}
+
+MCP endpoint: {{ range .Values.httpRoute.hostnames }}https://{{ . }}/mcp {{ end }}
+{{- else }}
+
+In-cluster MCP endpoint: http://{{ include "mcp-standardnotes.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/mcp
+{{- end }}
+
+Run exactly one replica. See docs/kubernetes.md for tokens, NetworkPolicy
+egress and upgrades.

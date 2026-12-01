@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import { logger } from "../../security/logger.js";
 import { isSameServerUrl } from "../serverUrl.js";
+import { ReloginRequiredError } from "../errors.js";
 import { parseStoredSession, type CredentialStore, type StoredSession } from "./types.js";
 
 const FORMAT_VERSION = 1;
@@ -233,7 +234,8 @@ export function createEncryptedFileStore(
         rotated = pt !== null;
       }
       if (!pt) {
-        throw new Error(
+        // Still refused, but recoverable: a new login overwrites the file.
+        throw new ReloginRequiredError(
           `Session file ${opts.path} cannot be decrypted: wrong SN_STORE_KEY_FILE, ` +
             "a tampered file, or a session for another account or server. " +
             "Check the key or log in again.",

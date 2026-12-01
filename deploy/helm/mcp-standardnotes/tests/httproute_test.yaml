@@ -1,0 +1,68 @@
+suite: httproute
+templates:
+  - httproute.yaml
+values:
+  - values/base.yaml
+tests:
+  - it: is off by default
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: attaches to the given Gateway and routes only /mcp (Exact) to the Service
+    set:
+      httpRoute.enabled: true
+      httpRoute.parentRefs:
+        - name: internal-gateway
+          namespace: gateway-system
+          sectionName: https
+      httpRoute.hostnames: [notes.example.com]
+      httpRoute.annotations:
+        example.com/owner: notes
+      httpRoute.labels:
+        gateway: internal
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - isAPIVersion:
+          of: gateway.networking.k8s.io/v1
+      - equal:
+          path: spec.parentRefs
+          value:
+            - name: internal-gateway
+              namespace: gateway-system
+              sectionName: https
+      - equal:
+          path: spec.hostnames
+          value: [notes.example.com]
+      - equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path:
+                    type: Exact
+                    value: /mcp
+              backendRefs:
+                - name: RELEASE-NAME-mcp-standardnotes
+                  port: 8080
+      - equal:
+          path: metadata.annotations
+          value:
+            example.com/owner: notes
+      - equal:
+          path: metadata.labels.gateway
+          value: internal
+  - it: fails without parentRefs
+    set:
+      httpRoute.enabled: true
+      httpRoute.hostnames: [notes.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: "httpRoute.parentRefs is required"
+  - it: fails without hostnames
+    set:
+      httpRoute.enabled: true
+      httpRoute.parentRefs:
+        - name: internal-gateway
+    asserts:
+      - failedTemplate:
+          errorPattern: "httpRoute.hostnames is required"

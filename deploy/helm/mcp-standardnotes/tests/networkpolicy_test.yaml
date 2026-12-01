@@ -1,0 +1,243 @@
+suite: networkpolicy
+templates:
+  - networkpolicy.yaml
+values:
+  - values/base.yaml
+tests:
+  - it: denies all ingress and egress for every pod of the release by default
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-default-deny
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - isAPIVersion:
+          of: networking.k8s.io/v1
+      - equal:
+          path: spec.podSelector
+          value:
+            matchLabels:
+              app.kubernetes.io/name: mcp-standardnotes
+              app.kubernetes.io/instance: RELEASE-NAME
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+      - notExists:
+          path: spec.ingress
+      - notExists:
+          path: spec.egress
+  - it: allows egress only to kube-dns and to the Standard Notes CIDRs on 443
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-egress
+    asserts:
+      - equal:
+          path: spec.podSelector
+          value:
+            matchLabels:
+              app.kubernetes.io/name: mcp-standardnotes
+              app.kubernetes.io/instance: RELEASE-NAME
+      - equal:
+          path: spec.policyTypes
+          value: [Egress]
+      - equal:
+          path: spec.egress
+          value:
+            - to:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: kube-system
+                  podSelector:
+                    matchLabels:
+                      k8s-app: kube-dns
+              ports:
+                - protocol: UDP
+                  port: 53
+                - protocol: TCP
+                  port: 53
+            - to:
+                - ipBlock:
+                    cidr: 203.0.113.0/24
+              ports:
+                - protocol: TCP
+                  port: 443
+  - it: appends extra egress rules (egress proxy, in-cluster Standard Notes)
+    set:
+      networkPolicy.egress.extra:
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: egress-proxy
+          ports:
+            - protocol: TCP
+              port: 3128
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-egress
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: egress-proxy
+            ports:
+              - protocol: TCP
+                port: 3128
+  - it: omits the Standard Notes rule when no CIDR is given but extra egress is
+    set:
+      networkPolicy.egress.standardNotes.cidrs: []
+      networkPolicy.egress.extra:
+        - to:
+            - ipBlock:
+                cidr: 10.0.0.10/32
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-egress
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+  - it: fails when no egress to Standard Notes is configured
+    set:
+      networkPolicy.egress.standardNotes.cidrs: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "networkPolicy.egress.standardNotes.cidrs or networkPolicy.egress.extra is required"
+  - it: allows the configured clients to reach the server port only
+    set:
+      networkPolicy.ingress.from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: n8n
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-ingress
+    asserts:
+      - equal:
+          path: spec.podSelector
+          value:
+            matchLabels:
+              app.kubernetes.io/name: mcp-standardnotes
+              app.kubernetes.io/instance: RELEASE-NAME
+              app.kubernetes.io/component: server
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress]
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: n8n
+              ports:
+                - protocol: TCP
+                  port: 8080
+  - it: renders no ingress allow rule when nothing may connect
+    asserts:
+      - hasDocuments:
+          count: 2
+  - it: admits the ingress controller pods (Traefik by default) when the Ingress is enabled
+    set:
+      ingress.enabled: true
+      ingress.hosts: [notes.example.com]
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com]
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-ingress
+    asserts:
+      - equal:
+          path: spec.ingress[0].from
+          value:
+            - namespaceSelector: {}
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: traefik
+  - it: admits the Gateway data-plane pods, defaulting to the controller selector
+    set:
+      httpRoute.enabled: true
+      httpRoute.parentRefs:
+        - name: gw
+      httpRoute.hostnames: [notes.example.com]
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-ingress
+    asserts:
+      - equal:
+          path: spec.ingress[0].from
+          value:
+            - namespaceSelector: {}
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: traefik
+  - it: uses a dedicated Gateway selector when given
+    set:
+      httpRoute.enabled: true
+      httpRoute.parentRefs:
+        - name: gw
+      httpRoute.hostnames: [notes.example.com]
+      networkPolicy.ingress.gateway:
+        namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: envoy-gateway-system
+        podSelector:
+          matchLabels:
+            gateway.envoyproxy.io/owning-gateway-name: gw
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-ingress
+    asserts:
+      - equal:
+          path: spec.ingress[0].from
+          value:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: envoy-gateway-system
+              podSelector:
+                matchLabels:
+                  gateway.envoyproxy.io/owning-gateway-name: gw
+  - it: fails when the Ingress is enabled without a controller selector
+    set:
+      ingress.enabled: true
+      ingress.hosts: [notes.example.com]
+      ingress.tls:
+        - secretName: notes-tls
+          hosts: [notes.example.com]
+      networkPolicy.ingress.controller: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "networkPolicy.ingress.controller is required"
+  - it: lets the DNS selector be changed
+    set:
+      networkPolicy.egress.dns.namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: dns
+      # Helm merges maps: null removes a default label.
+      networkPolicy.egress.dns.podSelector:
+        matchLabels:
+          app: coredns
+          k8s-app: null
+    documentSelector:
+      path: metadata.name
+      value: RELEASE-NAME-mcp-standardnotes-egress
+    asserts:
+      - equal:
+          path: spec.egress[0].to
+          value:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: dns
+              podSelector:
+                matchLabels:
+                  app: coredns
+  - it: can be disabled
+    set:
+      networkPolicy.enabled: false
+      networkPolicy.egress.standardNotes.cidrs: []
+    asserts:
+      - hasDocuments:
+          count: 0

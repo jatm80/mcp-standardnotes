@@ -224,8 +224,8 @@ This uses only core `HTTPRoute` fields, so it works with Traefik's Gateway
 provider, Cilium, Envoy Gateway, Istio and other conformant implementations.
 
 In both cases only `/mcp` is routed. `/healthz` and `/readyz` are for kubelet
-probes and stay inside the cluster. The Helm chart (PR 3 in `Plan.md`) will
-generate either the Ingress or the HTTPRoute from values.
+probes and stay inside the cluster. The Helm chart generates either the
+Ingress or the HTTPRoute from values: see [kubernetes.md](./kubernetes.md).
 
 ## Client setup
 

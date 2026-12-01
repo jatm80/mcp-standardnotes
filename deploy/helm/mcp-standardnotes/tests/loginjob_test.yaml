@@ -1,0 +1,163 @@
+suite: login job
+templates:
+  - login-job.yaml
+values:
+  - values/base.yaml
+tests:
+  - it: is off by default
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: requires the Secret holding the password
+    set:
+      loginJob.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "loginJob.existingSecret is required"
+  - it: runs the headless login once, without retries, and cleans up after itself
+    set:
+      loginJob.enabled: true
+      loginJob.existingSecret: sn-login
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-mcp-standardnotes-login
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.ttlSecondsAfterFinished
+          value: 3600
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [dist/cli/login.js, --non-interactive]
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/component"]
+          value: login
+  - it: uses the same hardening as the server
+    set:
+      loginJob.enabled: true
+      loginJob.existingSecret: sn-login
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-mcp-standardnotes
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 65532
+      - equal:
+          path: spec.template.spec.securityContext.fsGroupChangePolicy
+          value: OnRootMismatch
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.capabilities.drop
+          value: [ALL]
+  - it: reads the password from the mounted Secret and writes the same encrypted store
+    set:
+      loginJob.enabled: true
+      loginJob.existingSecret: sn-login
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_PASSWORD_FILE, value: /run/secrets/sn-login/password}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_MFA_CODE_FILE}
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_EMAIL, value: user@example.com}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_STORE_FILE, value: /data/session.enc}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_CREDENTIAL_STORE, value: encrypted-file}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: login
+            secret:
+              secretName: sn-login
+              defaultMode: 288
+              items:
+                - key: password
+                  path: password
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: login
+            mountPath: /run/secrets/sn-login
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: data
+            persistentVolumeClaim:
+              claimName: RELEASE-NAME-mcp-standardnotes
+  - it: does not mount the HTTP tokens file
+    set:
+      loginJob.enabled: true
+      loginJob.existingSecret: sn-login
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: secrets
+            secret:
+              secretName: mcp-standardnotes-secrets
+              defaultMode: 288
+              items:
+                - key: store.key
+                  path: store.key
+  - it: passes an MFA code file when its key is set
+    set:
+      loginJob.enabled: true
+      loginJob.existingSecret: sn-login
+      loginJob.mfaCodeKey: mfa
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: SN_MFA_CODE_FILE, value: /run/secrets/sn-login/mfa}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: login
+            secret:
+              secretName: sn-login
+              defaultMode: 288
+              items:
+                - key: password
+                  path: password
+                - key: mfa
+                  path: mfa
+  - it: is scheduled on the server pod's node to share the ReadWriteOnce volume
+    set:
+      loginJob.enabled: true
+      loginJob.existingSecret: sn-login
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution
+          value:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: mcp-standardnotes
+                  app.kubernetes.io/instance: RELEASE-NAME
+                  app.kubernetes.io/component: server
+              topologyKey: kubernetes.io/hostname

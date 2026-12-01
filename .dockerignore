@@ -1,0 +1,8 @@
+# Allowlist: only what the image build needs. Keeps .env, local sessions,
+# node_modules, dist and git metadata out of the build context.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!src/
+src/**/*.test.ts

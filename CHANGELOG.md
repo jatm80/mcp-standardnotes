@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pluggable credential store** (`SN_CREDENTIAL_STORE=keychain|encrypted-file`, default `keychain`, unchanged behaviour). `encrypted-file` stores the session encrypted with libsodium XChaCha20-Poly1305 (AAD binds format version, email and server URL) in a versioned envelope, written atomically with mode `0600`. Loading refuses wider permissions, symlinks, tampered files and AAD mismatches. Key from `SN_STORE_KEY_FILE`; rotate with `SN_STORE_OLD_KEY_FILE`. See [docs/credential-store.md](./docs/credential-store.md).
 - **Headless login**: `mcp-standardnotes-login --non-interactive` reads the password from `SN_PASSWORD_FILE` and an optional 2FA code from `SN_MFA_CODE_FILE` or stdin, and writes to the selected store. The server itself never receives the password.
 - `/readyz` answers `503 {"status":"relogin_required"}` once Standard Notes rejects the refresh token. One clear log line, no retry loop.
+- **Container image** (`Dockerfile`): multi-stage `node:22-bookworm-slim` build → `gcr.io/distroless/nodejs22-debian13:nonroot` runtime, both pinned by digest. Ships only `dist/` (without `dump-note`), production `node_modules` (no `keytar`, no install scripts) and `package.json`; runs as UID 65532 with `MCP_TRANSPORT=http`, `MCP_HTTP_HOST=0.0.0.0` and the encrypted-file store at `/data/session.enc`.
+- **Container CI** (`container.yml`): pull requests build every platform without pushing and run a Trivy scan that fails on fixable HIGH/CRITICAL findings; `main` and `v*` tags push `ghcr.io/jatm80/mcp-standardnotes` (amd64 + arm64), attest SPDX and CycloneDX SBOMs (Syft) and build provenance, and sign the digest with cosign keyless.
+- **Helm chart** (`deploy/helm/mcp-standardnotes`): one replica (render fails above 1) with `Recreate`, no service account token, non-root, read-only root filesystem, no privilege escalation, all capabilities dropped, `RuntimeDefault` seccomp, size-limited `/tmp`, probes on `/healthz`/`/readyz`; session PVC; secrets only from `existingSecret`; ClusterIP Service; optional Ingress and Gateway API `HTTPRoute` (only `/mcp`, TLS required, mutually exclusive) that feed `MCP_ALLOWED_HOSTS`; default-deny standard NetworkPolicies (Calico OSS compatible) with DNS and Standard Notes egress; optional one-shot login Job (`loginJob.enabled`, off by default). Policy defaults: no purges, no tag deletion. See [docs/kubernetes.md](./docs/kubernetes.md).
+- **Helm CI** (`helm.yml`): `helm lint --strict`, helm-unittest suites and `kubeconform -strict` (including the `HTTPRoute` schema) with pinned tools from `scripts/install-helm-tools.sh`.
 
 ### Changed
 
@@ -25,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MCP_HTTP_MAX_CONCURRENT` now defaults to `4` (was `1`). Standard Notes work is serialised inside the shared client, so extra slots queue instead of returning `503`.
 - Every token refresh and sync-token update (including after writes) is persisted to the store. A failed persist is logged instead of failing the request.
 - **Deployment constraint: one replica** per account and session store. Serialisation is in-process only.
+- HTTP mode now also stays up as `relogin_required` (instead of exiting) when there is no stored session yet or the stored session belongs to a different `SN_SERVER_URL`, so a fresh container can wait for a `kubectl exec` login instead of crash-looping.
 
 ### Security
 

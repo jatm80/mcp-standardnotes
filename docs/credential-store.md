@@ -50,7 +50,9 @@ How the file is protected:
   email and server URL are not in it in clear text.
 - The AEAD additional data binds the format version, the account email and the
   configured `SN_SERVER_URL`. A file copied to another account or deployment,
-  or edited in any way, fails to decrypt.
+  or edited in any way, fails to decrypt. That is reported as "re-login
+  required": the session is never used, but in HTTP mode the server stays up
+  (`/readyz` 503 `relogin_required`) so a new login can overwrite the file.
 - Writes are atomic: an exclusive `0600` temp file in the same directory,
   `fsync`, `rename`, then `fsync` of the directory. A crash leaves the old or
   the new session, never a torn file.
@@ -100,13 +102,15 @@ mcp-standardnotes-login --non-interactive
 - The long-running server never reads `SN_PASSWORD_FILE` and never logs in by
   itself; it only resumes the stored session.
 
-Recommended flows in Kubernetes:
+Recommended flows in Kubernetes (details in [kubernetes.md](./kubernetes.md#4-log-in)):
 
-- **Interactive, works with 2FA:** `kubectl exec -it <pod> -- node dist/cli/login.js`
-  with the store variables already set on the pod.
-- **One-shot Job:** run `--non-interactive` with the password in a temporary
-  Secret mounted as a file, then delete the Secret. Codes from an authenticator
-  app expire quickly, so prefer the interactive flow when 2FA is on.
+- **Interactive, works with 2FA:** `kubectl exec -it <pod> -- /nodejs/bin/node dist/cli/login.js`
+  (the distroless image has no shell) with the store variables already set on
+  the pod, then restart the Deployment.
+- **One-shot Job:** the chart's optional `loginJob` runs `--non-interactive`
+  with the password in a temporary Secret mounted as a file; delete the
+  Secret afterwards. Codes from an authenticator app expire quickly, so prefer
+  the interactive flow when 2FA is on.
 
 `mcp-standardnotes-logout` deletes the session from the selected store.
 
@@ -121,10 +125,12 @@ Recommended flows in Kubernetes:
   It does not retry: Standard Notes rate-limits authentication. Log in again
   and restart the server. `/healthz` stays `200`, because restarting cannot fix
   an expired session.
-- The same applies at startup in HTTP mode: if the stored session can no
+- The same applies at startup in HTTP mode: if there is no stored session yet,
+  the stored session belongs to a different `SN_SERVER_URL`, or it can no
   longer be refreshed, the process stays up with `/healthz` `200` and `/readyz`
   `503 relogin_required` instead of exiting, so the orchestrator does not
-  restart it and retry the login in a loop. (stdio mode exits with the error.)
+  restart it and retry the login in a loop, and a fresh container can wait for
+  `kubectl exec … login`. (stdio mode exits with the error.)
 - Network errors, `429` and `5xx` during a refresh are treated as temporary:
   the call fails and the next request tries again.
 

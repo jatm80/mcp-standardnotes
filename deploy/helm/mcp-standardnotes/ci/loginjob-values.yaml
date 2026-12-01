@@ -1,0 +1,11 @@
+sn:
+  email: user@example.com
+existingSecret: mcp-standardnotes-secrets
+loginJob:
+  enabled: true
+  existingSecret: sn-login
+  mfaCodeKey: mfa
+networkPolicy:
+  egress:
+    standardNotes:
+      cidrs: [203.0.113.0/24]
