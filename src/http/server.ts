@@ -170,8 +170,11 @@ export function createHttpServer(deps: HttpServerDeps): Server {
         return;
       }
       if (path === "/readyz") {
-        if (deps.getClient()) sendJson(res, 200, { status: "ready" });
-        else sendJson(res, 503, { status: "starting" });
+        const client = deps.getClient();
+        if (!client) sendJson(res, 503, { status: "starting" });
+        // Liveness stays green: restarting cannot fix an expired session.
+        else if (client.needsRelogin()) sendJson(res, 503, { status: "relogin_required" });
+        else sendJson(res, 200, { status: "ready" });
         return;
       }
       if (path !== "/mcp") {

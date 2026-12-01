@@ -139,10 +139,21 @@ describe("/readyz", () => {
     const before = await send(s, { path: "/readyz" });
     expect(before.status).toBe(503);
     expect(JSON.parse(before.body)).toEqual({ status: "starting" });
-    holder.client = {} as SnClient;
+    holder.client = { needsRelogin: () => false } as SnClient;
     const after = await send(s, { path: "/readyz" });
     expect(after.status).toBe(200);
     expect(JSON.parse(after.body)).toEqual({ status: "ready" });
+  });
+
+  it("is 503 once the SN session needs a re-login", async () => {
+    let expired = false;
+    const client = { needsRelogin: () => expired } as SnClient;
+    const s = await start({ getClient: () => client });
+    expect((await send(s, { path: "/readyz" })).status).toBe(200);
+    expired = true;
+    const res = await send(s, { path: "/readyz" });
+    expect(res.status).toBe(503);
+    expect(JSON.parse(res.body)).toEqual({ status: "relogin_required" });
   });
 });
 
@@ -812,7 +823,7 @@ describe("startHttpServer", () => {
     servers.push(started.server);
     const s = { port: started.port, url: `http://127.0.0.1:${started.port}` };
     expect((await send(s, { path: "/readyz" })).status).toBe(503);
-    resolveClient({} as SnClient);
+    resolveClient({ needsRelogin: () => false } as SnClient);
     await started.ready;
     expect((await send(s, { path: "/readyz" })).status).toBe(200);
     expect(cap.lines.join("")).not.toMatch(/TLS/);

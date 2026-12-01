@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
 
 // Keep the keychain (native keytar) and any SN network access out of this test.
 vi.mock("./sn/client.js", () => ({
-  createClientFromSession: vi.fn(async () => ({})),
+  createClientFromSession: vi.fn(async () => ({ needsRelogin: () => false })),
 }));
 // Stand in for the process's stdin/stdout with an in-memory pair.
 vi.mock("@modelcontextprotocol/sdk/server/stdio.js", () => ({
