@@ -2,6 +2,10 @@ import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { loadHttpConfig, loadTransport } from "./http/config.js";
+import { PERMANENT_DELETE } from "./http/scopes.js";
+import { startHttpServer } from "./http/server.js";
+import { loadTokensFile } from "./http/tokens.js";
 import { logger } from "./security/logger.js";
 import { loadPolicy, type Policy } from "./security/policy.js";
 import { createClientFromSession, type SnClient } from "./sn/client.js";
@@ -40,12 +44,76 @@ function requiredEnv(name: string): string {
   return v;
 }
 
+/** Per-caller tool authorisation (HTTP mode); stdio passes none. */
+export interface ToolAccess {
+  /** Tool names the caller may use: token scopes ∩ policy (http/scopes.ts). */
+  allowed: ReadonlySet<string>;
+  /** Reports how each tool call ended, for the audit log. */
+  onOutcome?: (tool: string, outcome: "ok" | "error" | "denied") => void;
+  /**
+   * Runs each authorised tool call. HTTP mode uses it to hold the request's
+   * concurrency slot until the work settles, even if the client disconnects
+   * first; it may refuse to start work for a request that is already gone.
+   */
+  run?: <R>(work: () => Promise<R>) => Promise<R>;
+}
+
 /**
  * Builds the MCP server with the tools the policy allows. Under
  * SN_READ_ONLY only read tools are registered, so write tools never appear in
  * tools/list; the handlers refuse writes as well (defence in depth).
+ * With `access`, tools outside `access.allowed` are not registered either.
  */
-export function buildMcpServer(client: SnClient, policy: Policy): McpServer {
+function registrable(allowed: ReadonlySet<string>, name: string): boolean {
+  return (
+    allowed.has(name) ||
+    (name === "notes_delete" && allowed.has(PERMANENT_DELETE))
+  );
+}
+
+/** Permission a single call needs; only notes_delete depends on its args. */
+function permissionFor(name: string, args: unknown): string {
+  const permanent =
+    name === "notes_delete" &&
+    (args as { permanent?: unknown } | undefined)?.permanent === true;
+  return permanent ? PERMANENT_DELETE : name;
+}
+
+/** Defence in depth: re-check authorisation on every call, not only at
+ * registration time. */
+function guarded<A, R>(
+  access: ToolAccess,
+  name: string,
+  handler: (args: A) => Promise<R>,
+): (args: A) => Promise<R> {
+  return async (args: A) => {
+    const needed = permissionFor(name, args);
+    if (!access.allowed.has(needed)) {
+      access.onOutcome?.(name, "denied");
+      throw new Error(
+        needed === PERMANENT_DELETE
+          ? "Permanent deletion is not authorised for this caller (requires the notes:purge scope)."
+          : `${name} is not authorised for this caller.`,
+      );
+    }
+    try {
+      const result = access.run
+        ? await access.run(() => handler(args))
+        : await handler(args);
+      access.onOutcome?.(name, "ok");
+      return result;
+    } catch (e) {
+      access.onOutcome?.(name, "error");
+      throw e;
+    }
+  };
+}
+
+export function buildMcpServer(
+  client: SnClient,
+  policy: Policy,
+  access?: ToolAccess,
+): McpServer {
   const h = registerNoteHandlers(client, policy);
   const t = registerTagHandlers(client, policy);
 
@@ -72,7 +140,13 @@ export function buildMcpServer(client: SnClient, policy: Policy): McpServer {
   ): void => {
     if (kind === "write" && policy.readOnly) return;
     if (name === "tags_delete" && !policy.allowTagDelete) return;
-    server.tool(name, description, shape, handler);
+    if (access && !registrable(access.allowed, name)) return;
+    server.tool(
+      name,
+      description,
+      shape,
+      access ? guarded(access, name, handler) : handler,
+    );
   };
 
   tool(
@@ -192,9 +266,25 @@ export function buildMcpServer(client: SnClient, policy: Policy): McpServer {
 }
 
 export async function startServer(): Promise<void> {
+  const mode = loadTransport();
   const serverUrl = resolveServerUrl();
   const policy = loadPolicy();
   const email = requiredEnv("SN_EMAIL");
+
+  if (mode === "http") {
+    // Validate every HTTP setting and the tokens file before touching the
+    // session, so a misconfiguration never costs an SN auth attempt.
+    const config = loadHttpConfig();
+    const tokens = loadTokensFile(config.tokensFile);
+    const { ready } = await startHttpServer({
+      config,
+      policy,
+      tokens,
+      connect: () => createClientFromSession({ serverUrl, email }),
+    });
+    await ready;
+    return;
+  }
 
   const client = await createClientFromSession({ serverUrl, email });
   const server = buildMcpServer(client, policy);

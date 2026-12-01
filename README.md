@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Node: ≥20](https://img.shields.io/badge/node-%E2%89%A520-brightgreen.svg)](#requirements)
 
-**Give Claude secure read/write access to your [Standard Notes](https://standardnotes.com/) vault — end-to-end encrypted, local stdio only, zero cloud middleman.**
+**Give Claude secure read/write access to your [Standard Notes](https://standardnotes.com/) vault — end-to-end encrypted, local stdio by default, zero cloud middleman.**
 
 Ask Claude to summarize your notes, draft new ones, organize tags, search across your vault — all while your master key stays on your machine. Works with Claude Code, Claude Desktop, and any MCP-compatible client.
 
@@ -17,7 +17,7 @@ Ask Claude to summarize your notes, draft new ones, organize tags, search across
 ## Why
 
 - 🔒 **End-to-end encrypted.** All decryption happens locally using audited libsodium primitives (Argon2id + XChaCha20-Poly1305 IETF). Your password never leaves RAM; your master key never leaves your machine.
-- 🔌 **Local stdio only.** No network port is ever opened by this server.
+- 🔌 **Local stdio by default.** No network port is opened unless you opt in to the authenticated [HTTP transport](./docs/http-transport.md).
 - 🔑 **OS keychain for session storage.** macOS Keychain, Linux libsecret, Windows Credential Vault — never plaintext files.
 - ☁️ **Works with the official cloud or self-hosted** Standard Notes servers.
 
@@ -103,7 +103,41 @@ Then `/mcp` to reconnect.
 
 **Self-hosting Standard Notes?** See [docs/self-hosted.md](./docs/self-hosted.md) for the docker-compose recipe and how to pin your TLS certificate.
 
-**Want a remote agent (Hermes on a VPS, self-hosted LangGraph, etc.) to use your vault?** See [docs/remote-agent-bridge.md](./docs/remote-agent-bridge.md) for the full Cloudflare Tunnel + MCP Portals setup. Your master key stays on your Mac; the agent talks to a public HTTPS endpoint gated by a Cloudflare service token, and Portals handles automatic MCP tool discovery, multi-server bundling, and Access application generation.
+**Want a remote agent (Hermes, n8n, Claude Code on another machine) to use your vault?** See [HTTP mode](#http-mode) below.
+
+## HTTP mode
+
+`MCP_TRANSPORT=http` serves the same tools over MCP **Streamable HTTP** (stateless, `POST /mcp`, plus `/healthz` and `/readyz`). It is opt-in, and stdio stays the default.
+
+```bash
+# One token per client, with only the scopes it needs. The token is shown once;
+# put the printed JSON entry into a JSON array in your tokens file.
+mcp-standardnotes-token --id n8n --scopes notes:read,tags:read
+
+MCP_TRANSPORT=http MCP_AUTH_TOKENS_FILE=./tokens.json SN_EMAIL=you@example.com mcp-standardnotes
+# then, from Claude Code:
+claude mcp add --transport http standardnotes https://notes.example.com/mcp --header "Authorization: Bearer <token>"
+```
+
+- Every request needs `Authorization: Bearer <token>`. Only SHA-256 hashes of tokens are stored.
+- Scopes (`notes:read`, `notes:write`, `notes:delete`, `notes:purge`, `tags:read`, `tags:write`, `tags:delete`, `sync`) decide which tools a client sees and can call. The `SN_*` policy flags still cap every token.
+- Binds to `127.0.0.1` by default. **The process does not speak TLS**: terminate TLS upstream (Ingress, reverse proxy, tunnel) before exposing it.
+- Host/Origin allowlists, body-size, per-token rate and concurrency limits apply, and each request is audit-logged without arguments or results.
+- The session is still resumed from the OS keychain, so run `mcp-standardnotes-login` on the same host first.
+
+| Variable | Default | Description |
+|---|---|---|
+| `MCP_TRANSPORT` | `stdio` | `http` enables HTTP mode. |
+| `MCP_AUTH_TOKENS_FILE` | *required in http mode* | JSON array of `{ id, sha256, scopes }` entries. |
+| `MCP_HTTP_HOST` | `127.0.0.1` | Bind address. A warning is logged for non-loopback addresses. |
+| `MCP_HTTP_PORT` | `8080` | Bind port. |
+| `MCP_ALLOWED_HOSTS` | loopback at the bound port | Accepted `Host` headers (`host` or `host:port`). |
+| `MCP_ALLOWED_ORIGINS` | *none* | Accepted `Origin` values. Requests without `Origin` are allowed. |
+| `MCP_HTTP_MAX_BODY_BYTES` | `12582912` | Request body cap (12 MiB). |
+| `MCP_RATE_LIMIT_PER_MIN` | `120` | Requests per minute per token. |
+| `MCP_HTTP_MAX_CONCURRENT` | `1` | Maximum in-flight `/mcp` requests. Keep at `1` until sync/refresh serialisation lands (Plan.md PR 2); concurrent requests can race the rotating refresh token. |
+
+Client setup for Claude Code, n8n and Hermes, the scope table, status codes and the threat model: [docs/http-transport.md](./docs/http-transport.md).
 
 ## Configuration
 
@@ -126,7 +160,7 @@ Boolean flags accept `true`/`false` (also `1`/`0`, `yes`/`no`). Any other value 
 
 - Password in RAM only during key derivation. Never logged, never stored.
 - Session + master key hex → OS keychain only. Never plaintext files.
-- stdio transport only. No HTTP port, ever.
+- stdio by default. HTTP is opt-in, requires bearer auth plus per-tool scopes, binds to loopback unless configured otherwise, and must sit behind TLS terminated upstream.
 - All logs go to stderr, routed through a redactor that masks passwords, keys, session tokens, JWTs, `Bearer` credentials, encrypted payloads, token-like strings and the local part of email addresses (UUIDs are kept).
 - HTTPS only, with a host allowlist. Redirects from the server are refused, never followed.
 - Protected notes are never read, searched, linked or described in stats. Permanent purges are opt-in (`SN_ALLOW_PERMANENT_DELETE`), and `SN_READ_ONLY` disables every write.

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 // Keep the keychain (native keytar) out of this unit test.
 vi.mock("./sn/client.js", () => ({ createClientFromSession: vi.fn() }));
 
+import { PERMANENT_DELETE } from "./http/scopes.js";
 import { loadPolicy } from "./security/policy.js";
 import { buildMcpServer } from "./server.js";
 import type { SnClient } from "./sn/client.js";
@@ -116,5 +117,108 @@ describe("buildMcpServer input schemas", () => {
     });
     await client.close();
     expect(res.isError).toBe(true);
+  });
+});
+
+describe("buildMcpServer tool access", () => {
+  const UUID = "0b7c6a8e-1d2f-4c3b-9a8e-7f6d5c4b3a21";
+
+  async function connect(
+    allowed: string[],
+    env: Record<string, string> = {},
+    client: Partial<SnClient> = {},
+  ) {
+    const server = buildMcpServer(client as SnClient, loadPolicy(env), {
+      allowed: new Set(allowed),
+    });
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+    const c = new Client({ name: "test", version: "0.0.0" });
+    await c.connect(clientT);
+    return c;
+  }
+
+  it("registers only the allowed tools", async () => {
+    const c = await connect(["notes_get", "sync"]);
+    const { tools } = await c.listTools();
+    await c.close();
+    expect(tools.map((t) => t.name).sort()).toEqual(["notes_get", "sync"]);
+  });
+
+  it("still applies the policy on top of the allowed set", async () => {
+    const c = await connect(["notes_get", "notes_create"], {
+      SN_READ_ONLY: "true",
+    });
+    const { tools } = await c.listTools();
+    await c.close();
+    expect(tools.map((t) => t.name)).toEqual(["notes_get"]);
+  });
+
+  it("reports an unregistered tool as unknown", async () => {
+    const c = await connect(["notes_get"]);
+    const res = await c.callTool({
+      name: "notes_create",
+      arguments: { title: "t", text: "x" },
+    });
+    await c.close();
+    expect(res.isError).toBe(true);
+    expect(JSON.stringify(res.content)).toMatch(/not found/i);
+  });
+
+  describe("notes_delete trash vs purge", () => {
+    const PURGE_ON = { SN_ALLOW_PERMANENT_DELETE: "true" };
+
+    function fakeClient() {
+      return {
+        getNote: vi.fn().mockResolvedValue(undefined),
+        deleteNote: vi.fn().mockResolvedValue(undefined),
+        sync: vi.fn().mockResolvedValue({}),
+      };
+    }
+
+    it("registers notes_delete for a purge-only grant", async () => {
+      const c = await connect([PERMANENT_DELETE], PURGE_ON);
+      const { tools } = await c.listTools();
+      await c.close();
+      expect(tools.map((t) => t.name)).toEqual(["notes_delete"]);
+    });
+
+    it("refuses a trash delete without the trash permission", async () => {
+      const sn = fakeClient();
+      const c = await connect([PERMANENT_DELETE], PURGE_ON, sn);
+      const res = await c.callTool({
+        name: "notes_delete",
+        arguments: { uuid: UUID },
+      });
+      await c.close();
+      expect(res.isError).toBe(true);
+      expect(JSON.stringify(res.content)).toMatch(/not authorised/);
+      expect(sn.deleteNote).not.toHaveBeenCalled();
+    });
+
+    it("refuses a permanent delete without the purge permission", async () => {
+      const sn = fakeClient();
+      const c = await connect(["notes_delete"], PURGE_ON, sn);
+      const res = await c.callTool({
+        name: "notes_delete",
+        arguments: { uuid: UUID, permanent: true },
+      });
+      await c.close();
+      expect(res.isError).toBe(true);
+      expect(JSON.stringify(res.content)).toMatch(/not authorised.*notes:purge/);
+      expect(sn.deleteNote).not.toHaveBeenCalled();
+    });
+
+    it("allows a permanent delete with the purge permission", async () => {
+      const sn = fakeClient();
+      const c = await connect([PERMANENT_DELETE], PURGE_ON, sn);
+      const res = await c.callTool({
+        name: "notes_delete",
+        arguments: { uuid: UUID, permanent: true },
+      });
+      await c.close();
+      expect(res.isError).toBeFalsy();
+      expect(sn.deleteNote).toHaveBeenCalledWith(UUID, true);
+    });
   });
 });

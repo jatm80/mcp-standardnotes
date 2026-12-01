@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Opt-in Streamable HTTP transport** (`MCP_TRANSPORT=http`). stdio stays the default and is unchanged. Stateless `POST /mcp` served by `node:http` (no Express), one MCP server per request sharing a single Standard Notes client, plus unauthenticated `/healthz` (liveness) and `/readyz` (ready after the initial sync). See [docs/http-transport.md](./docs/http-transport.md).
+- **Bearer-token authentication** from `MCP_AUTH_TOKENS_FILE`: a JSON array of `{ id, sha256, scopes }`. Only SHA-256 hashes are stored and compared in constant time. The server refuses to start in HTTP mode without a valid file.
+- **Per-tool authorisation by scope**: `notes:read`, `notes:write`, `notes:delete`, `notes:purge` (also needs `SN_ALLOW_PERMANENT_DELETE`), `tags:read`, `tags:write`, `tags:delete`, `sync`. Only permitted tools are registered per request, and handlers re-check. The `SN_*` policy caps every token.
+- **HTTP controls**: binds to `127.0.0.1` by default (warning when not loopback); Host/Origin allowlists (`MCP_ALLOWED_HOSTS`, `MCP_ALLOWED_ORIGINS`); body cap enforced while streaming (`MCP_HTTP_MAX_BODY_BYTES`, 12 MiB); per-token rate limit (`MCP_RATE_LIMIT_PER_MIN`); concurrency cap (`MCP_HTTP_MAX_CONCURRENT`, default `1` until sync/refresh serialisation lands), held until the tool call settles even if the client disconnects; JSON-RPC batches rejected with `400`; `Cache-Control: no-store`, `nosniff`, no CORS; server timeouts.
+- **Audit log** per HTTP request on stderr: token id, JSON-RPC method, tool, status, outcome, latency. Never arguments, results or tokens.
+- **`mcp-standardnotes-token` CLI** (`npm run token`) to mint a 32-byte bearer token and its tokens-file entry.
+
 ### Security
 
 - **Behaviour change: permanent purge is now opt-in.** `notes_delete` with `permanent: true` is refused unless the operator sets `SN_ALLOW_PERMANENT_DELETE=true`. You still have to pass `permanent: true` explicitly. Trashing (the default) is unchanged.
@@ -23,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The MCP server now reports the `package.json` version, not a hard-coded `0.1.0`.
+- Project policy: "stdio only" becomes "stdio is the default; HTTP is opt-in, requires bearer auth + tool-level authorisation, binds to loopback unless explicitly configured, and must sit behind TLS terminated upstream" (CLAUDE.md, security rules, SECURITY.md, ROADMAP.md).
+- `docs/remote-agent-bridge.md` now points to the native HTTP transport instead of a stdio-to-HTTP bridge.
 
 ## [0.6.0] — 2026-08-06
 

@@ -39,9 +39,16 @@ back-porting to older lines while the project is pre-1.0.
 - **Secrets go to the OS keychain only** (`keytar` → macOS Keychain / Linux
   libsecret / Windows Credential Vault). The session token and master-key hex
   are never written to plaintext files.
-- **stdio transport only.** The server opens no network port and accepts no
-  remote connections. The only outbound traffic is to the configured Standard
-  Notes sync endpoint.
+- **stdio is the default; HTTP is opt-in.** By default the server opens no
+  network port. `MCP_TRANSPORT=http` enables the Streamable HTTP transport,
+  which requires a bearer token per client (only SHA-256 hashes are stored),
+  exposes only the tools the token's scopes allow, binds to loopback unless
+  `MCP_HTTP_HOST` says otherwise, and must sit behind TLS terminated upstream
+  (the process does not speak TLS). Host/Origin allowlists, body-size, rate
+  and concurrency limits apply, and every request is audit-logged without
+  arguments or results. See [docs/http-transport.md](./docs/http-transport.md).
+  In both modes the only outbound traffic is to the configured Standard Notes
+  sync endpoint.
 - **Logs are redacted.** Everything is written to stderr through
   `src/security/redact.ts`, which masks passwords, keys, JWTs, and any
   token-like string.
@@ -59,11 +66,12 @@ scanners; here is the full, honest accounting so the report isn't a mystery:
 
 - **`express`, `express-rate-limit`, `qs`, `ip-address`, `hono` (moderate).**
   These are pulled in transitively by `@modelcontextprotocol/sdk` for its
-  **HTTP/SSE server transport**. This project is **stdio-only** and never
-  instantiates that transport, so the affected code is never loaded and there
-  is no exploit path in normal use. They will clear once the upstream SDK
-  drops or optionalises those dependencies; the SDK is already kept at its
-  latest release.
+  HTTP server helpers. This project never loads the SDK's Express helpers
+  (its HTTP mode is served by `node:http`). In `MCP_TRANSPORT=http` mode the
+  SDK's `StreamableHTTPServerTransport` does load `@hono/node-server` and
+  `hono`; `hono` is pinned to a patched release through `overrides`, and
+  `npm audit --omit=dev` currently reports no vulnerabilities. In the default
+  stdio mode none of this code is loaded.
 - **`vitest`, `eslint` and other build tooling.** These are `devDependencies`.
   They are used only to build and test the project and are **not included in the
   published npm package** (only `dist/` and docs ship — see the `files` field in
@@ -76,6 +84,6 @@ scanners; here is the full, honest accounting so the report isn't a mystery:
 > fixes in the resolved dependency tree of an end user. The real lever for the
 > transitive moderates above is the upstream SDK, which we track.
 
-If you believe one of these *is* reachable in this project's stdio-only usage,
+If you believe one of these *is* reachable in this project's usage,
 that is exactly the kind of report we want — please file it privately via the
 link above.
