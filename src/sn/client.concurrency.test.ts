@@ -195,3 +195,21 @@ describe("serialisation of reads, writes and syncs", () => {
     expect(read?.trashed).toBe(true);
   });
 });
+
+describe("session persistence", () => {
+  it("persists the sync token a write receives", async () => {
+    const c = await client();
+    saveSessionMock.mockClear();
+    syncMock.mockImplementation(async (_cfg: unknown, params: SyncParams) =>
+      params.items?.length
+        ? { retrieved_items: [], saved_items: params.items, conflicts: [], sync_token: "after-write" }
+        : pull(),
+    );
+    await c.createNote({ title: "New", text: "body" });
+
+    expect(saveSessionMock).toHaveBeenLastCalledWith(
+      "a@b.co",
+      expect.objectContaining({ syncToken: "after-write" }),
+    );
+  });
+});

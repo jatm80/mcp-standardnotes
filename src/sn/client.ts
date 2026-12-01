@@ -299,11 +299,15 @@ async function persistSession(state: ClientState): Promise<void> {
  * Persistence must not fail the operation that triggered it: the in-memory
  * session stays valid, and the next persist retries the write.
  */
-async function persistBestEffort(state: ClientState, what: string): Promise<void> {
+async function persistBestEffort(
+  state: ClientState,
+  what: string,
+  level: "warn" | "error" = "warn",
+): Promise<void> {
   try {
     await persistSession(state);
   } catch (err) {
-    logger.error(`Failed to persist ${what}; it will be lost on restart`, {
+    logger[level](`Failed to persist ${what}; it will be lost on restart`, {
       message: err instanceof Error ? err.message : String(err),
     });
   }
@@ -330,7 +334,8 @@ async function refreshTokens(state: ClientState, rejected: string): Promise<void
     }
     state.authToken = fresh.access_token;
     state.refreshToken = fresh.refresh_token;
-    await persistBestEffort(state, "refreshed session tokens");
+    // Losing rotated tokens on restart means a forced re-login.
+    await persistBestEffort(state, "refreshed session tokens", "error");
   });
 }
 
@@ -450,13 +455,7 @@ async function fullSync(state: ClientState): Promise<void> {
     decryptFailedTags: state.decryptFailedTags.size,
   });
 
-  try {
-    await persistSession(state);
-  } catch (err) {
-    logger.warn("Failed to persist sync_token to keychain", {
-      message: err instanceof Error ? err.message : String(err),
-    });
-  }
+  await persistBestEffort(state, "sync token");
 }
 
 // Conflict objects carry the server's (encrypted) item and metadata. Only the
@@ -572,7 +571,11 @@ function buildApi(state: ClientState): SnClient {
     for (const saved of res.saved_items) {
       state.encryptedItemsRaw.set(saved.uuid, saved);
     }
+    const previous = state.syncToken;
     state.syncToken = res.sync_token ?? state.syncToken;
+    if (state.syncToken !== previous) {
+      await persistBestEffort(state, "sync token");
+    }
     return res;
   };
 
