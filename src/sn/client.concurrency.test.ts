@@ -213,3 +213,50 @@ describe("session persistence", () => {
     );
   });
 });
+
+describe("refresh token expiry", () => {
+  function expiredAccessToken() {
+    syncMock.mockImplementation(async (cfg: { authToken: string }) => {
+      if (cfg.authToken === "tok1") {
+        throw new SnApiError("expired", "invalid-auth", 401, undefined);
+      }
+      return pull();
+    });
+  }
+
+  it("marks the client as needing re-login, logs it once, and stops calling SN", async () => {
+    const c = await client();
+    expect(c.needsRelogin()).toBe(false);
+    expiredAccessToken();
+    refreshMock.mockRejectedValue(
+      new SnApiError("Refresh token has expired.", "expired-refresh-token", 400, undefined),
+    );
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      await expect(c.sync()).rejects.toThrow(/re-login required/i);
+      expect(c.needsRelogin()).toBe(true);
+      const logged = stderr.mock.calls.map((a) => String(a[0])).join("");
+      expect(logged).toMatch(/\[error\].*re-login required/i);
+
+      syncMock.mockClear();
+      await expect(c.sync()).rejects.toThrow(/re-login required/i);
+      await expect(c.getNote(NOTE)).resolves.toBeTruthy(); // cached reads within TTL still work
+      expect(syncMock).not.toHaveBeenCalled();
+      expect(refreshMock).toHaveBeenCalledTimes(1);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("treats a transient refresh failure as retryable, not as a lost session", async () => {
+    const c = await client();
+    expiredAccessToken();
+    refreshMock.mockRejectedValueOnce(new SnApiError("unavailable", undefined, 503, undefined));
+    refreshMock.mockResolvedValueOnce({ access_token: "tok2", refresh_token: "ref2" });
+
+    await expect(c.sync()).rejects.toThrow(/refresh failed/i);
+    expect(c.needsRelogin()).toBe(false);
+    await expect(c.sync()).resolves.toBeTruthy();
+    expect(refreshMock).toHaveBeenCalledTimes(2);
+  });
+});

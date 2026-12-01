@@ -88,7 +88,14 @@ export interface SnClient {
   attachTag(noteUuid: string, tagUuid: string): Promise<void>;
   detachTag(noteUuid: string, tagUuid: string): Promise<void>;
   sync(): Promise<{ notes: number; tags: number; syncedAt: string }>;
+  /**
+   * True once the refresh token was rejected: every SN call fails until the
+   * operator logs in again. Drives /readyz in HTTP mode.
+   */
+  needsRelogin(): boolean;
 }
+
+type SnOperations = Omit<SnClient, "needsRelogin">;
 
 export interface SnClientConfig {
   serverUrl: string;
@@ -122,6 +129,9 @@ interface ClientState {
   // Concurrent 401s share one /v1/sessions/refresh call: refresh tokens
   // rotate, so a second refresh with the same token would fail.
   refresh: SingleFlight<void>;
+  // Set when SN rejects the refresh token. Sticky: SN rate-limits auth, so
+  // the client stops calling it instead of retrying.
+  reloginRequired: boolean;
 }
 
 // Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
@@ -207,6 +217,7 @@ export async function createClientFromLogin(
     decryptFailedTags: new Set(),
     lock: new Mutex(),
     refresh: new SingleFlight(),
+    reloginRequired: false,
   };
 
   await saveSession(config.email, {
@@ -275,6 +286,7 @@ export async function createClientFromSession(
     decryptFailedTags: new Set(),
     lock: new Mutex(),
     refresh: new SingleFlight(),
+    reloginRequired: false,
   };
   await fullSync(state);
   return buildClient(state);
@@ -313,6 +325,22 @@ async function persistBestEffort(
   }
 }
 
+/** SN refused the refresh token itself (expired or revoked), as opposed to a
+ * network error, rate limit or server fault that may clear up. */
+function isAuthRejection(err: unknown): boolean {
+  return (
+    err instanceof http.SnApiError &&
+    (err.status === 400 || err.status === 401 || err.status === 403)
+  );
+}
+
+function reloginRequiredError(): Error {
+  return new Error(
+    "Standard Notes session expired: re-login required " +
+      "(run `mcp-standardnotes-login`, then restart the server).",
+  );
+}
+
 /** Rotates the session tokens once, however many callers saw a 401. */
 async function refreshTokens(state: ClientState, rejected: string): Promise<void> {
   // Another caller already rotated the token while this request was in flight.
@@ -327,8 +355,16 @@ async function refreshTokens(state: ClientState, rejected: string): Promise<void
         state.refreshToken,
       );
     } catch (refreshErr) {
+      if (isAuthRejection(refreshErr)) {
+        state.reloginRequired = true;
+        logger.error(
+          "Standard Notes refresh token expired or was revoked: re-login required. " +
+            "Run `mcp-standardnotes-login` (or `npm run login`) and restart; not retrying.",
+        );
+        throw reloginRequiredError();
+      }
       throw new Error(
-        "Session refresh failed; run `npm run login` to re-authenticate. " +
+        "Session refresh failed; will retry on the next request. " +
           (refreshErr instanceof Error ? refreshErr.message : String(refreshErr)),
       );
     }
@@ -343,6 +379,7 @@ async function callSync(
   state: ClientState,
   params: Parameters<typeof http.sync>[1],
 ): Promise<http.SyncResponse> {
+  if (state.reloginRequired) throw reloginRequiredError();
   const token = state.authToken;
   try {
     return await http.sync({ serverUrl: state.serverUrl, authToken: token }, params);
@@ -540,20 +577,23 @@ function toFullTag(t: DecryptedTag): Tag {
 }
 
 /** Runs every method of `api` inside the client's lock. */
-function serialised(state: ClientState, api: SnClient): SnClient {
+function serialised(state: ClientState, api: SnOperations): SnOperations {
   const out = {} as Record<string, unknown>;
   for (const [name, fn] of Object.entries(api)) {
     out[name] = (...args: unknown[]) =>
       state.lock.run(() => (fn as (...a: unknown[]) => Promise<unknown>)(...args));
   }
-  return out as unknown as SnClient;
+  return out as unknown as SnOperations;
 }
 
 function buildClient(state: ClientState): SnClient {
-  return serialised(state, buildApi(state));
+  return {
+    ...serialised(state, buildApi(state)),
+    needsRelogin: () => state.reloginRequired,
+  };
 }
 
-function buildApi(state: ClientState): SnClient {
+function buildApi(state: ClientState): SnOperations {
   const defaultItemsKey = (): DecryptedItemsKey => {
     const uuid = state.defaultItemsKeyUuid;
     if (!uuid) throw new Error("No default items_key available");
