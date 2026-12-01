@@ -121,10 +121,12 @@ Recommended flows in Kubernetes:
   It does not retry: Standard Notes rate-limits authentication. Log in again
   and restart the server. `/healthz` stays `200`, because restarting cannot fix
   an expired session.
-- The same applies at startup in HTTP mode: if the stored session can no
+- The same applies at startup in HTTP mode: if there is no stored session yet,
+  the stored session belongs to a different `SN_SERVER_URL`, or it can no
   longer be refreshed, the process stays up with `/healthz` `200` and `/readyz`
   `503 relogin_required` instead of exiting, so the orchestrator does not
-  restart it and retry the login in a loop. (stdio mode exits with the error.)
+  restart it and retry the login in a loop, and a fresh container can wait for
+  `kubectl exec … login`. (stdio mode exits with the error.)
 - Network errors, `429` and `5xx` during a refresh are treated as temporary:
   the call fails and the next request tries again.
 

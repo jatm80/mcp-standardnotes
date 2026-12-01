@@ -30,6 +30,7 @@ vi.mock("./session.js", () => ({
   deleteSession: vi.fn(),
 }));
 
+import { ReloginRequiredError } from "./errors.js";
 import { SnApiError } from "./http.js";
 import { createClientFromLogin, createClientFromSession } from "./client.js";
 
@@ -77,6 +78,28 @@ describe("createClientFromSession bootstrap", () => {
   });
 });
 
+describe("createClientFromSession without a usable stored session", () => {
+  afterEach(() => {
+    syncMock.mockReset();
+    loadSessionMock.mockReset();
+  });
+
+  // HTTP mode keeps serving /healthz on a ReloginRequiredError instead of
+  // exiting, so a fresh container can wait for `kubectl exec … login`.
+  it("throws a ReloginRequiredError when no session is stored", async () => {
+    loadSessionMock.mockResolvedValue(null);
+
+    const err = await createClientFromSession({
+      serverUrl: "https://api.standardnotes.com",
+      email: "a@b.co",
+    }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ReloginRequiredError);
+    expect((err as Error).message).toMatch(/No session found/);
+    expect(syncMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("createClientFromSession server URL binding", () => {
   afterEach(() => {
     syncMock.mockReset();
@@ -102,6 +125,18 @@ describe("createClientFromSession server URL binding", () => {
       }),
     ).rejects.toThrow(/run `npm run login` again/);
     expect(syncMock).not.toHaveBeenCalled();
+  });
+
+  // A changed SN_SERVER_URL needs a new login, not a container restart loop.
+  it("reports a session stored for a different server as ReloginRequiredError", async () => {
+    loadSessionMock.mockResolvedValue(stored("https://other.example"));
+
+    await expect(
+      createClientFromSession({
+        serverUrl: "https://api.standardnotes.com",
+        email: "a@b.co",
+      }),
+    ).rejects.toBeInstanceOf(ReloginRequiredError);
   });
 
   it("treats a trailing slash / case difference in the stored URL as the same server", async () => {

@@ -242,14 +242,15 @@ export async function createClientFromSession(
 ): Promise<SnClient> {
   const stored = await loadSession(config.email);
   if (!stored) {
-    throw new Error(
-      "No session found. Run `npm run login` to authenticate first.",
+    throw new ReloginRequiredError(
+      "No session found: re-login required. Run `npm run login` " +
+        "(`mcp-standardnotes-login`) to authenticate first.",
     );
   }
   // The session blob must not be able to redirect us (and the bearer token)
   // to a server other than the one the operator configured.
   if (!isSameServerUrl(stored.serverUrl, config.serverUrl)) {
-    throw new Error(
+    throw new ReloginRequiredError(
       "Stored session belongs to a different server than SN_SERVER_URL; " +
         "run `npm run login` again.",
     );
