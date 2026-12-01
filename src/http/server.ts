@@ -147,6 +147,16 @@ function outcomeFor(status: number): string {
   return named[status] ?? (status < 500 ? "rejected" : "error");
 }
 
+type Readiness = "ready" | "starting" | "relogin_required";
+
+// Liveness stays green when this is not "ready": restarting cannot fix an
+// expired session.
+function readiness(deps: HttpServerDeps): Readiness {
+  const client = deps.getClient();
+  if (deps.reloginRequired?.() || client?.needsRelogin()) return "relogin_required";
+  return client ? "ready" : "starting";
+}
+
 export function createHttpServer(deps: HttpServerDeps): Server {
   const { config } = deps;
   const limiter = new RateLimiter(config.rateLimitPerMin);
@@ -173,12 +183,8 @@ export function createHttpServer(deps: HttpServerDeps): Server {
         return;
       }
       if (path === "/readyz") {
-        const client = deps.getClient();
-        // Liveness stays green: restarting cannot fix an expired session.
-        if (deps.reloginRequired?.() || client?.needsRelogin()) {
-          sendJson(res, 503, { status: "relogin_required" });
-        } else if (!client) sendJson(res, 503, { status: "starting" });
-        else sendJson(res, 200, { status: "ready" });
+        const status = readiness(deps);
+        sendJson(res, status === "ready" ? 200 : 503, { status });
         return;
       }
       if (path !== "/mcp") {
