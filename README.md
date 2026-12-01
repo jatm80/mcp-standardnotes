@@ -140,6 +140,18 @@ claude mcp add --transport http standardnotes https://notes.example.com/mcp --he
 
 Client setup for Claude Code, n8n and Hermes, the scope table, status codes and the threat model: [docs/http-transport.md](./docs/http-transport.md).
 
+### Kubernetes
+
+A distroless container image (`ghcr.io/jatm80/mcp-standardnotes`, signed with cosign, with SBOM and provenance attestations) and a hardened Helm chart (`deploy/helm/mcp-standardnotes`) run HTTP mode with the encrypted-file store on a PVC: one replica, non-root, read-only root filesystem, secrets from an existing Secret, optional Ingress or Gateway API `HTTPRoute` (only `/mcp` routed, TLS required), default-deny NetworkPolicies, and login through `kubectl exec` or an optional one-shot Job.
+
+```bash
+helm upgrade --install mcp-standardnotes deploy/helm/mcp-standardnotes -n mcp -f values.yaml
+kubectl -n mcp exec -it deploy/mcp-standardnotes -- /nodejs/bin/node dist/cli/login.js
+kubectl -n mcp rollout restart deploy/mcp-standardnotes
+```
+
+Secrets, values, exposure, Calico egress rules and upgrades: [docs/kubernetes.md](./docs/kubernetes.md).
+
 ## Configuration
 
 | Variable | Default | Description |

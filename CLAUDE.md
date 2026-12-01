@@ -30,6 +30,9 @@ npm test               # Run tests (vitest)
 npm run lint           # ESLint
 npm run token -- --id <name> --scopes <a,b>   # Mint an HTTP bearer token
 npm run login -- --non-interactive            # Headless login (SN_PASSWORD_FILE, store env)
+docker build -t mcp-standardnotes:local .     # Container image (distroless, HTTP mode)
+scripts/install-helm-tools.sh .tools          # Pinned helm, helm-unittest, kubeconform (Go)
+helm unittest deploy/helm/mcp-standardnotes   # Chart tests (HELM_PLUGINS=.tools/helm-plugins)
 ```
 
 ## Structure
@@ -61,6 +64,9 @@ src/
   tools/tags.ts        # Tags + sync handlers + zod schemas
   security/
     redact.ts, logger.ts
+deploy/helm/mcp-standardnotes/  # Helm chart: templates/, tests/ (helm-unittest), ci/ (lint/kubeconform values)
+Dockerfile, .dockerignore       # distroless image, HTTP mode, encrypted-file store
+scripts/install-helm-tools.sh   # pinned chart tooling for CI and local runs
 .env.example
 ```
 
@@ -111,6 +117,7 @@ First boot triggers an interactive login (stdin prompt outside MCP, via `npm run
 - **MCP stdio**: any `console.log` breaks the protocol. Use `console.error` for logs, or a logger that only writes to stderr. In HTTP mode stdout stays unused too.
 - **HTTP mode concurrency**: one shared `SnClient` serves all requests. Every public client method runs inside the client's `Mutex` (fullSync, writes, persistence), and 401s share one refresh via `SingleFlight`. Internal helpers (`fullSync`, `pushItems`, `persistSession`) assume the lock is held: never call them from outside a public method, and never add a public method that bypasses `serialised()`. `MCP_HTTP_MAX_CONCURRENT` defaults to `4`: extra slots only queue on the client lock. Serialisation is in-process only, so **deploy exactly one replica** per account/store.
 - **Refresh-token expiry**: a rejected refresh token sets `needsRelogin()` (sticky), `/readyz` goes `503 relogin_required`, and SN calls fail fast. Never add an automatic re-login or retry loop.
+- **Kubernetes**: the chart is driven by helm-unittest suites; add or change a template rule test-first. Keep `replicas` at most 1, the hardened security contexts, `existingSecret`-only secrets and default-deny NetworkPolicies (standard `networking.k8s.io/v1` only, no CNI-specific CRDs). The image never ships `dump-note`. See `docs/kubernetes.md`.
 
 ## Tests
 
