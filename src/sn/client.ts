@@ -35,6 +35,7 @@ import type {
   VaultStats,
 } from "./types.js";
 import { fromHex, toHex } from "./crypto.js";
+import { Mutex, SingleFlight } from "./concurrency.js";
 
 export interface SnClient {
   listNotes(opts: {
@@ -114,6 +115,13 @@ interface ClientState {
   // items_key that arrives on a later sync page) can clear the count.
   decryptFailedNotes: Set<string>;
   decryptFailedTags: Set<string>;
+  // Serialises every public operation: fullSync, writes and persistence all
+  // mutate the fields above. Re-entrant, so a write that forces a fullSync
+  // inside the lock does not deadlock.
+  lock: Mutex;
+  // Concurrent 401s share one /v1/sessions/refresh call: refresh tokens
+  // rotate, so a second refresh with the same token would fail.
+  refresh: SingleFlight<void>;
 }
 
 // Cache TTL policy lives in ./cache.ts so the ensureFresh helper can be
@@ -197,6 +205,8 @@ export async function createClientFromLogin(
     lastSyncAt: 0,
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
+    lock: new Mutex(),
+    refresh: new SingleFlight(),
   };
 
   await saveSession(config.email, {
@@ -263,6 +273,8 @@ export async function createClientFromSession(
     lastSyncAt: 0,
     decryptFailedNotes: new Set(),
     decryptFailedTags: new Set(),
+    lock: new Mutex(),
+    refresh: new SingleFlight(),
   };
   await fullSync(state);
   return buildClient(state);
@@ -283,23 +295,25 @@ async function persistSession(state: ClientState): Promise<void> {
   });
 }
 
-async function callSync(
-  state: ClientState,
-  params: Parameters<typeof http.sync>[1],
-): Promise<http.SyncResponse> {
+/**
+ * Persistence must not fail the operation that triggered it: the in-memory
+ * session stays valid, and the next persist retries the write.
+ */
+async function persistBestEffort(state: ClientState, what: string): Promise<void> {
   try {
-    return await http.sync(
-      { serverUrl: state.serverUrl, authToken: state.authToken },
-      params,
-    );
+    await persistSession(state);
   } catch (err) {
-    if (
-      !(err instanceof http.SnApiError) ||
-      err.status !== 401 ||
-      !state.refreshToken
-    ) {
-      throw err;
-    }
+    logger.error(`Failed to persist ${what}; it will be lost on restart`, {
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/** Rotates the session tokens once, however many callers saw a 401. */
+async function refreshTokens(state: ClientState, rejected: string): Promise<void> {
+  // Another caller already rotated the token while this request was in flight.
+  if (state.authToken !== rejected) return;
+  await state.refresh.do(async () => {
     logger.info("Access token rejected (401); refreshing");
     let fresh: http.SessionTokens;
     try {
@@ -316,7 +330,26 @@ async function callSync(
     }
     state.authToken = fresh.access_token;
     state.refreshToken = fresh.refresh_token;
-    await persistSession(state);
+    await persistBestEffort(state, "refreshed session tokens");
+  });
+}
+
+async function callSync(
+  state: ClientState,
+  params: Parameters<typeof http.sync>[1],
+): Promise<http.SyncResponse> {
+  const token = state.authToken;
+  try {
+    return await http.sync({ serverUrl: state.serverUrl, authToken: token }, params);
+  } catch (err) {
+    if (
+      !(err instanceof http.SnApiError) ||
+      err.status !== 401 ||
+      !state.refreshToken
+    ) {
+      throw err;
+    }
+    await refreshTokens(state, token);
     return await http.sync(
       { serverUrl: state.serverUrl, authToken: state.authToken },
       params,
@@ -507,7 +540,21 @@ function toFullTag(t: DecryptedTag): Tag {
   };
 }
 
+/** Runs every method of `api` inside the client's lock. */
+function serialised(state: ClientState, api: SnClient): SnClient {
+  const out = {} as Record<string, unknown>;
+  for (const [name, fn] of Object.entries(api)) {
+    out[name] = (...args: unknown[]) =>
+      state.lock.run(() => (fn as (...a: unknown[]) => Promise<unknown>)(...args));
+  }
+  return out as unknown as SnClient;
+}
+
 function buildClient(state: ClientState): SnClient {
+  return serialised(state, buildApi(state));
+}
+
+function buildApi(state: ClientState): SnClient {
   const defaultItemsKey = (): DecryptedItemsKey => {
     const uuid = state.defaultItemsKeyUuid;
     if (!uuid) throw new Error("No default items_key available");
